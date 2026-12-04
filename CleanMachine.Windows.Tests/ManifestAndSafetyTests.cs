@@ -1088,7 +1088,10 @@ public sealed class ManifestAndSafetyTests
     public void ScheduleHasWorkRequiresAtLeastOneTarget()
     {
         Assert.False(ScheduledTask.HasWork(new CleanupSchedule()));
-        Assert.True(ScheduledTask.HasWork(new CleanupSchedule { CleanBrowserCache = true }));
+        var legacyBrowserSchedule = new CleanupSchedule { CleanBrowserCache = true };
+        Assert.True(ScheduledTask.HasWork(legacyBrowserSchedule));
+        Assert.False(ScheduledTask.HasWork(legacyBrowserSchedule, Array.Empty<string>()));
+        Assert.True(ScheduledTask.HasWork(legacyBrowserSchedule, new[] { "edge" }));
         Assert.True(ScheduledTask.HasWork(new CleanupSchedule { CleanAppTempFiles = true }));
         Assert.True(ScheduledTask.HasWork(new CleanupSchedule { WindowsCategoryIds = ["system-temp"] }));
         Assert.True(ScheduledTask.HasWork(new CleanupSchedule { RegistryCategories = ["Shell Cache"] }));
@@ -1097,6 +1100,10 @@ public sealed class ManifestAndSafetyTests
         // only dead picks is removed instead of staying registered forever.
         Assert.False(ScheduledTask.HasWork(new CleanupSchedule { WindowsCategoryIds = ["removed-windows-category"] }));
         Assert.False(ScheduledTask.HasWork(new CleanupSchedule { RegistryCategories = ["MUI Cache"] }));
+        Assert.False(ScheduledTask.HasWork(new CleanupSchedule { CleanBrowserCache = true, BrowserIds = [] }));
+        Assert.False(ScheduledTask.HasWork(new CleanupSchedule { CleanBrowserCache = true, BrowserIds = ["ie", "obsolete"] }));
+        Assert.False(ScheduledTask.HasWork(new CleanupSchedule { CleanAppTempFiles = true, AppIds = ["obsolete"] }));
+        Assert.True(ScheduledTask.HasWork(new CleanupSchedule { CleanBrowserCache = true, BrowserIds = ["edge"] }));
         // One live pick alongside a dead id still counts.
         Assert.True(ScheduledTask.HasWork(new CleanupSchedule
         {

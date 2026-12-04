@@ -10,6 +10,7 @@ public sealed partial class SchedulesPage : Page
     private AppSettings _settings = new();
     private CleanupSchedule? _current;
     private string? _currentId;
+    private bool _updatingSchedule;
     // Guards the Select-all handler while a schedule's items are loaded into the boxes.
     private bool _loadingItems;
 
@@ -209,6 +210,7 @@ public sealed partial class SchedulesPage : Page
 
     private void Select(CleanupSchedule schedule, bool isNew)
     {
+        if (_updatingSchedule) return;
         _current = schedule;
         _currentId = isNew ? null : schedule.Id;
 
@@ -293,7 +295,7 @@ public sealed partial class SchedulesPage : Page
 
     private async void Save_Click(object sender, RoutedEventArgs e)
     {
-        if (_current is null) return;
+        if (_updatingSchedule || _current is null) return;
 
         var name = NameBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(name))
@@ -340,6 +342,7 @@ public sealed partial class SchedulesPage : Page
 
         // Registering with Task Scheduler takes a moment; show that something is
         // happening and stop a second click from starting a second save.
+        _updatingSchedule = true;
         SaveButton.IsEnabled = false;
         SaveButton.Content = "Saving...";
         SaveProgress.IsActive = true;
@@ -347,13 +350,18 @@ public sealed partial class SchedulesPage : Page
         try
         {
             var index = _settings.Schedules.FindIndex(s => s.Id == schedule.Id);
+            var previous = index >= 0 ? _settings.Schedules[index] : null;
             if (index >= 0) _settings.Schedules[index] = schedule;
             else _settings.Schedules.Add(schedule);
-            await _settings.SaveAsync();
 
-            var registered = true;
-            if (schedule.Enabled) registered = await ScheduleService.RegisterAsync(schedule);
-            else await ScheduleService.UnregisterAsync(schedule.Id);
+            try { await _settings.SaveAsync(); }
+            catch (Exception ex)
+            {
+                if (previous is null) _settings.Schedules.Remove(schedule);
+                else _settings.Schedules[index] = previous;
+                ShowResult(InfoBarSeverity.Error, "Not saved", $"The schedule could not be saved: {ex.Message}");
+                return;
+            }
 
             _currentId = schedule.Id;
             _current = schedule;
@@ -361,22 +369,30 @@ public sealed partial class SchedulesPage : Page
             EditorHeadline.Text = "Edit Schedule";
             RebuildList();
 
-            if (!schedule.Enabled)
-                ShowResult(InfoBarSeverity.Informational, $"'{schedule.Name}' saved (paused)",
-                    "It will not run until you tick Enabled and save again.");
-            else if (registered)
-                ShowResult(InfoBarSeverity.Success, $"'{schedule.Name}' saved",
-                    $"Registered with Windows Task Scheduler. {ScheduledTask.DescribeNextRun(schedule, DateTime.Now)}");
-            else
-                ShowResult(InfoBarSeverity.Warning, $"'{schedule.Name}' saved, but not scheduled",
-                    "Windows Task Scheduler did not accept the task, so it will not run. Check Task Scheduler permissions, then save again.");
-        }
-        catch (Exception ex)
-        {
-            ShowResult(InfoBarSeverity.Error, "Not saved", $"The schedule could not be saved: {ex.Message}");
+            try
+            {
+                if (!schedule.Enabled)
+                {
+                    await ScheduleService.UnregisterAsync(schedule.Id);
+                    ShowResult(InfoBarSeverity.Informational, $"'{schedule.Name}' saved (paused)",
+                        "It will not run until you tick Enabled and save again.");
+                }
+                else if (await ScheduleService.RegisterAsync(schedule))
+                    ShowResult(InfoBarSeverity.Success, $"'{schedule.Name}' saved",
+                        $"Registered with Windows Task Scheduler. {ScheduledTask.DescribeNextRun(schedule, DateTime.Now)}");
+                else
+                    ShowResult(InfoBarSeverity.Warning, $"'{schedule.Name}' saved, but not scheduled",
+                        "Windows Task Scheduler did not accept the task. Check Task Scheduler permissions, then save again.");
+            }
+            catch (Exception ex)
+            {
+                ShowResult(InfoBarSeverity.Warning, $"'{schedule.Name}' saved",
+                    $"Windows Task Scheduler could not be updated: {ex.Message}");
+            }
         }
         finally
         {
+            _updatingSchedule = false;
             SaveButton.Content = "Save Schedule";
             SaveButton.IsEnabled = true;
             SaveProgress.IsActive = false;
@@ -408,36 +424,41 @@ public sealed partial class SchedulesPage : Page
 
     private async Task DeleteScheduleAsync(string id)
     {
+        if (_updatingSchedule) return;
         var index = _settings.Schedules.FindIndex(s => s.Id == id);
         if (index < 0) return;
         var schedule = _settings.Schedules[index];
 
-        _settings.Schedules.RemoveAt(index);
+        _updatingSchedule = true;
+        SaveResult.IsOpen = false;
         try
         {
-            await _settings.SaveAsync();
-            await ScheduleService.UnregisterAsync(id);
-        }
-        catch (Exception ex)
-        {
-            // Put it back: the list on screen must match what is saved, and a
-            // schedule whose delete failed is still registered and still runs.
-            _settings.Schedules.Insert(Math.Min(index, _settings.Schedules.Count), schedule);
-            // The result bar sits in the editor; open the schedule there when the
-            // editor is empty so the failure is actually seen.
-            if (EditorFields.Visibility != Visibility.Visible) Select(schedule, isNew: false);
-            ShowResult(InfoBarSeverity.Error, "Not deleted", $"'{schedule.Name}' could not be deleted: {ex.Message}");
-            return;
-        }
+            _settings.Schedules.RemoveAt(index);
+            try { await _settings.SaveAsync(); }
+            catch (Exception ex)
+            {
+                _settings.Schedules.Insert(index, schedule);
+                ShowResult(InfoBarSeverity.Error, "Not deleted", $"'{schedule.Name}' could not be deleted: {ex.Message}");
+                return;
+            }
 
-        if (_currentId == id)
-        {
-            _current = null;
-            _currentId = null;
-            EditorFields.Visibility = Visibility.Collapsed;
-            EditorHint.Visibility = Visibility.Visible;
-            EditorHeadline.Text = "No Schedule Selected";
+            if (_currentId == id)
+            {
+                _current = null;
+                _currentId = null;
+                EditorFields.Visibility = Visibility.Collapsed;
+                EditorHint.Visibility = Visibility.Visible;
+                EditorHeadline.Text = "No Schedule Selected";
+            }
+            RebuildList();
+
+            try { await ScheduleService.UnregisterAsync(id); }
+            catch (Exception ex)
+            {
+                ShowResult(InfoBarSeverity.Warning, $"'{schedule.Name}' deleted",
+                    $"The app will skip this schedule, but its Task Scheduler entry could not be removed: {ex.Message}");
+            }
         }
-        RebuildList();
+        finally { _updatingSchedule = false; }
     }
 }

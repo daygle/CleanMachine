@@ -230,7 +230,7 @@ public sealed partial class CleanerPage : Page
                 HorizontalContentAlignment = HorizontalAlignment.Left,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            detailsButton.Click += (_, _) => ShowItemDetail(scan, current);
+            detailsButton.Click += async (_, _) => await ShowItemDetailAsync(scan, current);
             ToolTipService.SetToolTip(detailsButton, item.Description);
 
             var row = new Grid { MinHeight = 30 };
@@ -315,7 +315,7 @@ public sealed partial class CleanerPage : Page
                 Foreground = new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 0x89, 0x95, 0x8F))
             });
             body.Content = label;
-            body.Click += (_, _) => ShowItemDetail(scan, current);
+            body.Click += async (_, _) => await ShowItemDetailAsync(scan, current);
             ToolTipService.SetToolTip(body, item.Description);
             Grid.SetColumn(body, 0);
             row.Children.Add(body);
@@ -354,7 +354,7 @@ public sealed partial class CleanerPage : Page
     /// <summary>Item-level detail: the actual files the item would clean (with sizes),
     /// plus a caution for destructive items. The Back button returns to the browser's
     /// item list.</summary>
-    private void ShowItemDetail(BrowserScan scan, BrowserItemInfo item)
+    private async Task ShowItemDetailAsync(BrowserScan scan, BrowserItemInfo item)
     {
         _detailScan = scan;
         DetailBackButton.Visibility = Visibility.Visible;
@@ -370,16 +370,33 @@ public sealed partial class CleanerPage : Page
                 "Deletes personal data such as cookies, history or saved passwords. Cleaned automatically only if you opt this item in on the close-monitor; ticking it here removes it permanently."));
 
         const int shown = 200;
-        var files = _service.ListItemFiles(scan.Id, item.Id, shown + 1)
-            .OrderByDescending(f => f.Bytes)
-            .ToList();
+        var loading = BuildDetailPlaceholder("Reading files…");
+        DetailPanel.Children.Add(loading);
+        List<CleanupFileDetail> files;
+        try
+        {
+            files = await Task.Run(() => _service.ListItemFiles(scan.Id, item.Id, shown)
+                .OrderByDescending(f => f.Bytes).ToList());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            if (DetailPanel.Children.Contains(loading))
+            {
+                DetailPanel.Children.Remove(loading);
+                DetailPanel.Children.Add(BuildDetailPlaceholder($"Could not read the files: {ex.Message}"));
+            }
+            return;
+        }
+
+        if (!DetailPanel.Children.Contains(loading)) return;
+        DetailPanel.Children.Remove(loading);
         if (files.Count == 0)
         {
             DetailPanel.Children.Add(BuildDetailPlaceholder("No files in this location right now."));
             return;
         }
 
-        foreach (var file in files.Take(shown))
+        foreach (var file in files)
             DetailPanel.Children.Add(FileRow(file.Path, file.Bytes));
 
         if (item.FileCount > shown)

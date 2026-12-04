@@ -38,9 +38,16 @@ internal static class CleanupJournal
     internal static async Task RecordInterruptedAsync(string area, long items, long bytes)
     {
         await new CleanupStatsStore().RecordAsync(items, bytes, CancellationToken.None);
-        await new ActivityStore().AddAsync(new ActivityEntry(DateTimeOffset.UtcNow,
-            area + " Cancelled",
-            $"Stopped after {items:N0} item(s), {AppNotifications.FormatBytes(bytes)} recovered. Completed changes were not rolled back."),
-            CancellationToken.None);
+        try
+        {
+            await new ActivityStore().AddAsync(new ActivityEntry(DateTimeOffset.UtcNow,
+                area + " Cancelled",
+                $"Stopped after {items:N0} item(s), {AppNotifications.FormatBytes(bytes)} recovered. Completed changes were not rolled back."),
+                CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The activity log is best-effort when propagating cancellation.
+        }
     }
 }

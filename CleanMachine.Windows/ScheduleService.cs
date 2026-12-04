@@ -66,7 +66,7 @@ public sealed class ScheduleService
             string? failure;
             try
             {
-                if (schedule.Enabled && ScheduledTask.HasWork(schedule))
+                if (schedule.Enabled && ScheduledTask.HasWork(schedule, settings.ProtectedBrowsers))
                 {
                     // schtasks reports a refusal through its exit code, not an
                     // exception. Ignoring the result left exactly the "silently
@@ -239,7 +239,7 @@ public sealed class ScheduleService
         if (schedule.AfterClean == ScheduleAction.Notify && items > 0)
             AppNotifications.ShowSystemCleanupComplete(new CleanupResult(items, bytes));
 
-        if (MayApplyPowerAction(schedule, issues, token)) ApplyPowerAction(schedule.AfterClean);
+        if (MayApplyPowerAction(schedule, issues, token, settings.ProtectedBrowsers)) ApplyPowerAction(schedule.AfterClean);
         return new ScheduleRunResult(items, bytes, issues);
         }
         catch (OperationCanceledException)
@@ -251,14 +251,9 @@ public sealed class ScheduleService
         }
     }
 
-    internal static bool MayApplyPowerAction(CleanupSchedule schedule, IReadOnlyList<string> issues, CancellationToken token)
-        => !token.IsCancellationRequested && issues.Count == 0
-           && (WindowsCleanupService.Catalog.Any(c => schedule.WindowsCategoryIds.Contains(c.Id, StringComparer.OrdinalIgnoreCase))
-               || (schedule.CleanBrowserCache && (schedule.BrowserIds is null
-                   || schedule.BrowserIds.Any(id => BrowserCatalog.Find(id) is { Family: not BrowserFamily.InternetExplorer })))
-               || (schedule.CleanAppTempFiles && (schedule.AppIds is null
-                   || schedule.AppIds.Any(id => AppCatalog.Find(id) is not null)))
-               || schedule.RegistryCategories.Any(id => QuickCleanService.RegistryCategories.Contains(id, StringComparer.OrdinalIgnoreCase)));
+    internal static bool MayApplyPowerAction(CleanupSchedule schedule, IReadOnlyList<string> issues,
+        CancellationToken token, IEnumerable<string>? legacyBrowserIds = null)
+        => !token.IsCancellationRequested && issues.Count == 0 && ScheduledTask.HasWork(schedule, legacyBrowserIds);
 
     /// <summary>Shutdown/restart use shutdown.exe with a 60-second grace period so the
     /// user can abort with <c>shutdown /a</c>; Sleep suspends immediately.</summary>

@@ -9,6 +9,35 @@ namespace CleanMachine.Windows.Tests;
 public sealed class AuditFollowupTests
 {
     [Fact]
+    public void VendorCommandKeepsTheFullUnquotedPathAndArguments()
+    {
+        using var scratch = new Scratch();
+        var prefix = Path.Combine(scratch.Root, "Program");
+        var vendorFolder = prefix + " Files";
+        Directory.CreateDirectory(vendorFolder);
+        File.WriteAllText(prefix, "");
+        var executable = Path.Combine(vendorFolder, "uninstall.exe");
+        File.WriteAllText(executable, "");
+
+        const string args = "--remove \"Product Name\"";
+        Assert.Equal((executable, args), InstalledAppsService.SplitCommand($"{executable} {args}")!.Value);
+        Assert.Equal((executable, args), InstalledAppsService.SplitCommand($"\"{executable}\"\t{args}")!.Value);
+        Assert.Equal(("msiexec.exe", "/X {product}"), InstalledAppsService.SplitCommand("msiexec.exe /X {product}")!.Value);
+
+        File.Delete(executable);
+        Assert.Null(InstalledAppsService.SplitCommand($"{executable} {args}"));
+    }
+
+    [Fact]
+    public async Task BrowserScanHonorsCancellation()
+    {
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => new BrowserCleanupService().DetectAndScanAsync(cancellation.Token));
+    }
+
+    [Fact]
     public void StaleSettingsOnlyApplyLocalEditsIncludingIndividualMapAndScheduleEntries()
     {
         var baseline = JsonSerializer.SerializeToNode(new AppSettings())!.AsObject();

@@ -183,12 +183,20 @@ public static class ScheduledTask
     /// schedule whose only picks no longer exist would stay registered (and could
     /// still apply its after-clean power action) while cleaning nothing.</summary>
     public static bool HasWork(CleanupSchedule schedule)
-        => schedule.WindowsCategoryIds.Any(id =>
+        => HasWork(schedule, legacyBrowserIds: null);
+
+    internal static bool HasWork(CleanupSchedule schedule, IEnumerable<string>? legacyBrowserIds)
+    {
+        var browserIds = (IEnumerable<string>?)schedule.BrowserIds ?? legacyBrowserIds;
+        return schedule.WindowsCategoryIds.Any(id =>
                WindowsCleanupService.Catalog.Any(c => string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase)))
-           || schedule.CleanBrowserCache
-           || schedule.CleanAppTempFiles
+           || (schedule.CleanBrowserCache && (browserIds is null
+               || browserIds.Any(id => BrowserCatalog.Find(id) is { Family: not BrowserFamily.InternetExplorer })))
+           || (schedule.CleanAppTempFiles && (schedule.AppIds is null
+               || schedule.AppIds.Any(id => AppCatalog.Find(id) is not null)))
            || schedule.RegistryCategories.Any(id =>
                QuickCleanService.RegistryCategories.Contains(id, StringComparer.OrdinalIgnoreCase));
+    }
 
     /// <summary>Whether a schedule id is built only from characters that are safe
     /// to embed in a task name and in a <c>cmd.exe</c> command line.

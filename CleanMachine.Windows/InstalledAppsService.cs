@@ -221,7 +221,6 @@ public sealed class InstalledAppsService
 
     private static string DetectArchitecture(RegistryKey subKey)
     {
-        // Windows Installer uses "WindowsInstaller" + "InstallerVersion"
         var installer = GetInt(subKey, "WindowsInstaller");
         if (installer == 1) return "MSI";
 
@@ -272,8 +271,8 @@ public sealed class InstalledAppsService
                 var package = manager.FindPackagesForUser(string.Empty)
                     .FirstOrDefault(p => p.Id.FullName == app.PackageFullName);
                 if (package is null) return false;
-                await manager.RemovePackageAsync(package.Id.FullName).AsTask().ConfigureAwait(false);
-                return true;
+                var result = await manager.RemovePackageAsync(package.Id.FullName).AsTask().ConfigureAwait(false);
+                return result.ExtendedErrorCode is null;
             }
             catch { return false; }
         }
@@ -287,58 +286,55 @@ public sealed class InstalledAppsService
         return LaunchCommand(cmd);
     }
 
-    /// <summary>Starts a vendor command, splitting executable path from arguments
-    /// correctly for both quoted and unquoted command strings.</summary>
+    /// <summary>Starts the vendor's registered command with its argument string.</summary>
     private static bool LaunchCommand(string command)
     {
         try
         {
-            var trimmed = command.Trim();
-            string fileName;
-            string arguments = "";
-
-            if (trimmed.StartsWith('"'))
-            {
-                var end = trimmed.IndexOf('"', 1);
-                if (end < 0) return false;
-                fileName = trimmed[1..end];
-                arguments = trimmed[(end + 1)..].Trim();
-            }
-            else if (File.Exists(trimmed))
-            {
-                fileName = trimmed;
-            }
-            else
-            {
-                var space = trimmed.IndexOf(' ');
-                if (space < 0)
-                {
-                    fileName = trimmed;
-                }
-                else
-                {
-                    // Grow the prefix to the next space until it names an existing
-                    // file: the first (shortest) existing prefix is the executable
-                    // itself for unquoted "C:\Program Files\..." paths with spaces,
-                    // while any longer prefix would already swallow the arguments.
-                    fileName = trimmed[..space];
-                    while (space > 0)
-                    {
-                        var candidate = trimmed[..space];
-                        if (File.Exists(candidate)) { fileName = candidate; break; }
-                        var next = trimmed.IndexOf(' ', space + 1);
-                        if (next < 0) break;
-                        space = next;
-                    }
-                    arguments = trimmed[fileName.Length..].Trim();
-                }
-            }
-
-            if (string.IsNullOrWhiteSpace(fileName)) return false;
-
-            using var process = Process.Start(new ProcessStartInfo(fileName, arguments) { UseShellExecute = true });
+            var parts = SplitCommand(command);
+            if (parts is not { } launch) return false;
+            using var process = Process.Start(new ProcessStartInfo(launch.FileName, launch.Arguments) { UseShellExecute = true });
             return process is not null;
         }
         catch { return false; }
+    }
+
+    internal static (string FileName, string Arguments)? SplitCommand(string command)
+    {
+        var trimmed = command.Trim();
+        if (trimmed.Length == 0) return null;
+        if (trimmed[0] == '"')
+        {
+            var end = trimmed.IndexOf('"', 1);
+            return end > 1 ? (trimmed[1..end], trimmed[(end + 1)..].TrimStart()) : null;
+        }
+
+        // The argument text is passed through unchanged. Match absolute unquoted
+        // paths at a file boundary so a space inside Program Files cannot turn
+        // an extensionless prefix into a different executable via shell lookup.
+        var firstSeparator = trimmed.AsSpan().IndexOfAny(' ', '\t');
+        if (firstSeparator < 0) return (trimmed, "");
+        if (!Path.IsPathFullyQualified(trimmed))
+            return (trimmed[..firstSeparator], trimmed[firstSeparator..].TrimStart());
+
+        if (File.Exists(trimmed)) return (trimmed, "");
+
+        for (var end = firstSeparator; end >= 0;)
+        {
+            var candidate = trimmed[..end];
+            var extension = Path.GetExtension(candidate);
+            if ((extension.Equals(".exe", StringComparison.OrdinalIgnoreCase)
+                 || extension.Equals(".com", StringComparison.OrdinalIgnoreCase)
+                 || extension.Equals(".cmd", StringComparison.OrdinalIgnoreCase)
+                 || extension.Equals(".bat", StringComparison.OrdinalIgnoreCase)
+                 || extension.Equals(".msi", StringComparison.OrdinalIgnoreCase))
+                && File.Exists(candidate))
+                return (candidate, trimmed[end..].TrimStart());
+
+            var next = trimmed.AsSpan(end + 1).IndexOfAny(' ', '\t');
+            end = next < 0 ? -1 : end + next + 1;
+        }
+
+        return null;
     }
 }

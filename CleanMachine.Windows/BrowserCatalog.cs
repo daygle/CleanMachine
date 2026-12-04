@@ -112,12 +112,16 @@ public static class BrowserCatalog
     /// <summary>Profile directories for a browser (Chromium "Default"/"Profile N",
     /// Firefox hex profiles, or the Opera root itself).</summary>
     public static IReadOnlyList<string> Profiles(BrowserDefinition browser)
+        => Profiles(browser, CancellationToken.None);
+
+    internal static IReadOnlyList<string> Profiles(BrowserDefinition browser, CancellationToken token)
     {
         var profiles = new List<string>();
         if (browser.Family == BrowserFamily.InternetExplorer) return profiles;
 
         foreach (var root in browser.ProfileRoots)
         {
+            token.ThrowIfCancellationRequested();
             try
             {
                 if (!Directory.Exists(root) || NativeSafety.IsReparsePoint(root)) continue;
@@ -128,6 +132,7 @@ public static class BrowserCatalog
                 }
                 foreach (var dir in Directory.EnumerateDirectories(root))
                 {
+                    token.ThrowIfCancellationRequested();
                     if (NativeSafety.IsReparsePoint(dir)) continue;
                     // Chromium profiles contain Preferences; Firefox profiles are plain dirs.
                     if (browser.Family == BrowserFamily.Chromium

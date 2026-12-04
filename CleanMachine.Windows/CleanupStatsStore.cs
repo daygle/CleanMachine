@@ -29,6 +29,18 @@ public sealed class CleanupStatsStore
     {
         try
         {
+            await RecordGate.WaitAsync(token);
+            try { return await LoadCoreAsync(token); }
+            finally { RecordGate.Release(); }
+        }
+        catch (IOException) { return Empty; }
+        catch (UnauthorizedAccessException) { return Empty; }
+    }
+
+    private static async Task<CleanupStatsFile> LoadCoreAsync(CancellationToken token)
+    {
+        try
+        {
             if (!File.Exists(FilePath)) return Empty;
             await using var stream = File.OpenRead(FilePath);
             if (stream.Length > 4L * 1024 * 1024) return Empty;
@@ -65,7 +77,7 @@ public sealed class CleanupStatsStore
                 // cache so its cards never show pre-clean numbers. Best-effort, cheap.
                 OverviewScanService.InvalidateCache();
 
-                var current = await LoadAsync(token);
+                var current = await LoadCoreAsync(token);
                 var runs = current.Runs.Append(new CleanupRun(DateTimeOffset.UtcNow, Math.Max(itemsRemoved, 0), Math.Max(bytesRecovered, 0)))
                     .OrderByDescending(r => r.Time)
                     .Take(MaxRuns)

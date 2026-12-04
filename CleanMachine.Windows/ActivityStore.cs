@@ -19,6 +19,18 @@ public sealed class ActivityStore
     {
         try
         {
+            await AddGate.WaitAsync(token);
+            try { return await LoadCoreAsync(token); }
+            finally { AddGate.Release(); }
+        }
+        catch (IOException) { return []; }
+        catch (UnauthorizedAccessException) { return []; }
+    }
+
+    private static async Task<IReadOnlyList<ActivityEntry>> LoadCoreAsync(CancellationToken token)
+    {
+        try
+        {
             if (!File.Exists(FilePath)) return [];
             await using var stream = File.OpenRead(FilePath);
             if (stream.Length > 4L * 1024 * 1024) return [];
@@ -34,7 +46,7 @@ public sealed class ActivityStore
         await AddGate.WaitAsync(token);
         try
         {
-            var items = (await LoadAsync(token)).Prepend(entry).Take(MaxEntries).ToList();
+            var items = (await LoadCoreAsync(token)).Prepend(entry).Take(MaxEntries).ToList();
             await SaveCoreAsync(items, token);
         }
         finally { AddGate.Release(); }

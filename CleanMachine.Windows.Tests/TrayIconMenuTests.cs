@@ -4,7 +4,7 @@ using Xunit;
 namespace CleanMachine.Windows.Tests;
 
 /// <summary>Tests for the tray context menu's quick-clean bookkeeping. The real
-/// menu is Win32 Win32 popup-menu code, but <see cref="TrayIcon.BuildMenu"/> is a
+/// menu is a Win32 popup-menu code, but <see cref="TrayIcon.BuildMenu"/> is a
 /// pure model of exactly what <see cref="TrayIcon.ShowContextMenu"/> draws, so these
 /// tests pin the command ids, labels, ordering and the greyed-while-busy behaviour
 /// without driving a real tray icon. The instance-based tests (in the "Cleaning"
@@ -122,7 +122,7 @@ public sealed class TrayIconMenuTests
                 var isCleanItem = item.Label == "Clean Everything"
                     || item.Label.StartsWith("Quick Clean - ", StringComparison.Ordinal);
                 // Open and Exit stay usable during a clean; all five clean items
-                // flip together - the same _quickCleanInFlight drives both ends.
+                // use the same current state.
                 Assert.Equal(!isCleanItem || expectCleanEnabled, item.Enabled);
             }
         }
@@ -140,8 +140,8 @@ public sealed class TrayIconMenuTests
 }
 
 /// <summary>Instance-level tests for the tray icon's greyed-while-busy flag: that
-/// the constructor reads <see cref="CleaningActivity"/>'s current state and then
-/// tracks its Changed events. Uses the real hub (process-wide statics), so the
+/// the menu reads <see cref="CleaningActivity"/>'s current state. The activity
+/// state is process-wide, so the
 /// class sits in the "Cleaning" collection alongside the other tests that touch
 /// absolute <see cref="CleaningActivity.IsActive"/> asserts.</summary>
 [Collection("Cleaning")]
@@ -173,11 +173,8 @@ public sealed class TrayIconInFlightStateTests
     }
 
     [Fact]
-    public void ConstructorPicksUpAnAlreadyRunningClean()
+    public void TrayReadsAnAlreadyRunningClean()
     {
-        // A clean started elsewhere (Overview cards, a schedule, the agent) must
-        // grey the menu items from the moment the icon is created - the icon only
-        // hears later transitions, so the initial state needs a direct read too.
         using (var scope = CleaningActivity.Begin())
         using (var tray = new TrayIcon(IntPtr.Zero, "test"))
         {

@@ -133,8 +133,7 @@ or modern storage in the first place.
 
 ## Build and test on Windows
 
-Install the .NET 10 SDK (e.g. `winget install Microsoft.DotNet.SDK.10`) and the Windows App
-Runtime 1.6+ (installed automatically on first run if missing). Then run:
+Install the .NET 10 SDK (e.g. `winget install Microsoft.DotNet.SDK.10`). Then run:
 
 ```powershell
 dotnet restore CleanMachine.Windows/CleanMachine.Windows.csproj
