@@ -574,8 +574,8 @@ public sealed partial class MainWindow : Window
 
     /// <summary>Called (on any thread) when the first cleanup starts or the last
     /// one ends; hops to the UI thread to start or stop the tray spinner.</summary>
-    private void OnCleaningActivityChanged(bool active)
-        => DispatcherQueue.TryEnqueue(() => ApplyCleaningState(active));
+    private void OnCleaningActivityChanged(bool _)
+        => DispatcherQueue.TryEnqueue(() => ApplyCleaningState(CleaningActivity.IsActive));
 
     private void ApplyCleaningState(bool active)
     {

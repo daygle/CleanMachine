@@ -60,7 +60,8 @@ internal static class SafeDeletion
         {
             var size = DeleteFile(file, path);
             bytes += size;
-            CleanupJournal.Record(1, size);
+            // The caller counts the Recycle Bin entry; a partial tree only adds bytes.
+            CleanupJournal.Record(0, size);
         }
         foreach (var directory in FileEnumeration.Directories(path, token).OrderByDescending(p => p.Length))
         {

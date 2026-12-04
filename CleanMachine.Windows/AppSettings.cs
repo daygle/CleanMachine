@@ -278,21 +278,29 @@ public sealed class AppSettings
     {
         try
         {
-            // Bounded read: without this a large settings.json turns opening the
-            // app into an unbounded allocation.
-            if (File.Exists(FilePath) && new FileInfo(FilePath).Length <= MaxSettingsBytes)
+            await SaveGate.WaitAsync(cancellationToken);
+            try
             {
-                await using var stream = File.OpenRead(FilePath);
-                if (stream.Length > MaxSettingsBytes) return new AppSettings();
-                var loaded = await JsonSerializer.DeserializeAsync<AppSettings>(
-                    stream, cancellationToken: cancellationToken);
-                if (loaded is not null)
+                // Read under the same gate as replacement: an open Windows
+                // destination handle can prevent File.Move from overwriting it.
+                var path = FilePath;
+                if (File.Exists(path))
                 {
-                    loaded.Sanitize();
-                    loaded._baseline = JsonSerializer.SerializeToNode(loaded)!.AsObject();
-                    return loaded;
+                    await using var stream = File.OpenRead(path);
+                    if (stream.Length <= MaxSettingsBytes)
+                    {
+                        var loaded = await JsonSerializer.DeserializeAsync<AppSettings>(
+                            stream, cancellationToken: cancellationToken);
+                        if (loaded is not null)
+                        {
+                            loaded.Sanitize();
+                            loaded._baseline = JsonSerializer.SerializeToNode(loaded)!.AsObject();
+                            return loaded;
+                        }
+                    }
                 }
             }
+            finally { SaveGate.Release(); }
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

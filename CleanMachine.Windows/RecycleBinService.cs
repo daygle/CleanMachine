@@ -60,7 +60,8 @@ public static class RecycleBinService
                             if (!NativeSafety.IsWithin(data, sidDir)) continue;
 
                             long size = 0;
-                            if (File.Exists(data))
+                            var isFile = File.Exists(data);
+                            if (isFile)
                             {
                                 if (NativeSafety.IsReparsePoint(data)) continue;
                                 size = SafeDeletion.DeleteFile(data, sidDir);
@@ -72,7 +73,7 @@ public static class RecycleBinService
                                 size = SafeDeletion.DeleteTree(data, token);
                             }
                             SafeDeletion.DeleteFile(meta, sidDir);
-                            if (size == 0) CleanupJournal.Record(1, 0);
+                            if (!isFile) CleanupJournal.Record(1, 0);
                             removed++;
                             bytes += size;
                         }
@@ -92,7 +93,7 @@ public static class RecycleBinService
     /// it cannot be read.
     /// <para>
     /// The file starts with a version, the original size, and the FILETIME at
-    /// which the item was deleted. Both known layouts put the size and the
+    /// which the item was deleted. Both known layouts put the
     /// timestamp at offset 16 for both version 1 and version 2 (the version
     /// field is eight bytes in both). Unknown versions fail closed.
     /// </para></summary>

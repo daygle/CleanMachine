@@ -20,25 +20,23 @@ public sealed class BackgroundAgent : IDisposable
 
     private static readonly string[] BrowserProcessNames = [.. ProcessToBrowsers.Keys];
 
-    private readonly TimeSpan _pollInterval;
     private readonly Func<string, CancellationToken, Task> _onBrowserExit;
     private readonly Func<CancellationToken, Task>? _onTick;
     private readonly PeriodicTimer _timer;
     private readonly CancellationTokenSource _shutdown = new();
-    private readonly Dictionary<string, HashSet<int>> _knownPids = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _runningProcesses = new(StringComparer.OrdinalIgnoreCase);
 
     public BackgroundAgent(
         TimeSpan? pollInterval = null,
         Func<string, CancellationToken, Task>? onBrowserExit = null,
         Func<CancellationToken, Task>? onTick = null)
     {
-        _pollInterval = pollInterval ?? TimeSpan.FromSeconds(5);
         // Real callers always pass a handler (see App.OnBrowserExitAsync); the default
         // is an explicit no-op so an agent constructed without one does nothing rather
         // than silently invoking a placeholder that never cleaned anything.
         _onBrowserExit = onBrowserExit ?? ((_, _) => Task.CompletedTask);
         _onTick = onTick;
-        _timer = new PeriodicTimer(_pollInterval);
+        _timer = new PeriodicTimer(pollInterval ?? TimeSpan.FromSeconds(5));
     }
 
     public async Task RunAsync(CancellationToken cancellationToken = default)
@@ -48,56 +46,21 @@ public sealed class BackgroundAgent : IDisposable
         {
             while (await _timer.WaitForNextTickAsync(linked.Token))
             {
-                // Current PIDs grouped by browser process name. Query each browser
-                // by name instead of sweeping Process.GetProcesses(): the latter
-                // allocates a Process for every running process on the machine (hundreds
-                // of objects) on every 5-second tick just to throw almost all of them
-                // away. Targeted queries touch only the browsers we monitor.
-                var current = new Dictionary<string, HashSet<int>>(StringComparer.OrdinalIgnoreCase);
-                // Names whose query failed this tick. Their last known state is left
-                // untouched: a thrown query is "unknown", and recording it as "no
-                // processes" would read as an exit and fire a cleanup for a browser
-                // that may still be running.
-                var unknown = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var exited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var name in BrowserProcessNames)
                 {
-                    HashSet<int>? found = null;
-                    try
+                    linked.Token.ThrowIfCancellationRequested();
+                    Process[] processes;
+                    try { processes = Process.GetProcessesByName(name); }
+                    catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception)
                     {
-                        foreach (var process in Process.GetProcessesByName(name))
-                        {
-                            try
-                            {
-                                (found ??= new HashSet<int>()).Add(process.Id);
-                            }
-                            catch { }
-                            finally { process.Dispose(); }
-                        }
+                        // An unknown state must not be interpreted as an exit.
+                        continue;
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        // One failed query must not end monitoring for the rest of the
-                        // session, which is what letting it escape the loop did: the
-                        // only handlers here are for cancellation and disposal.
-                        unknown.Add(name);
-                    }
-                    if (found is not null) current[name] = found;
-                }
 
-                // A browser "exited" when it had processes last tick and none now.
-                // Each browser is detected independently, so closing Chrome while
-                // Edge keeps running still fires Chrome's exit action.
-                var exited = new List<string>();
-                foreach (var name in BrowserProcessNames)
-                {
-                    if (unknown.Contains(name)) continue;
-                    _knownPids.TryGetValue(name, out var known);
-                    var wasRunning = known is { Count: > 0 };
-                    var stillRunning = current.TryGetValue(name, out var nowSet) && nowSet.Count > 0;
-                    if (wasRunning && !stillRunning &&
-                        ProcessToBrowsers.TryGetValue(name, out var browsers))
-                        exited.AddRange(browsers);
-                    _knownPids[name] = current.TryGetValue(name, out var set) ? set : [];
+                    if (processes.Length > 0) _runningProcesses.Add(name);
+                    else if (_runningProcesses.Remove(name)) exited.UnionWith(ProcessToBrowsers[name]);
+                    foreach (var process in processes) process.Dispose();
                 }
 
                 foreach (var browser in exited)

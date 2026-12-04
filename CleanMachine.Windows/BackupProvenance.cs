@@ -78,9 +78,21 @@ internal static class BackupProvenance
     {
         try
         {
+            Sync.Wait();
+            try { return LoadCore(manifestPath); }
+            finally { Sync.Release(); }
+        }
+        catch (IOException) { return []; }
+        catch (UnauthorizedAccessException) { return []; }
+    }
+
+    private static IReadOnlyList<BackupProvenanceEntry> LoadCore(string manifestPath)
+    {
+        try
+        {
             if (!File.Exists(manifestPath)) return [];
             if (new FileInfo(manifestPath).Length > MaxManifestBytes) return [];
-            using var stream = new FileStream(manifestPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var stream = File.OpenRead(manifestPath);
             if (stream.Length > MaxManifestBytes) return [];
             return (JsonSerializer.Deserialize<List<BackupProvenanceEntry>>(stream) ?? [])
                 .Where(e => e is not null && !string.IsNullOrWhiteSpace(e.FileName)
@@ -117,12 +129,12 @@ internal static class BackupProvenance
         catch (UnauthorizedAccessException) { return; }
 
         var name = Path.GetFileName(filePath);
-        Sync.Wait();
         try
         {
+            Sync.Wait();
             try
             {
-                var entries = Load(manifestPath).ToList();
+                var entries = LoadCore(manifestPath).ToList();
                 // Keyed by file name: a restore point may be read back from any
                 // backup directory (reg.exe and the app do not always agree on
                 // %LOCALAPPDATA%), so the directory is not part of its identity.
@@ -139,10 +151,10 @@ internal static class BackupProvenance
                     entries = entries.OrderByDescending(e => e.CreatedAtUtc).Take(MaxEntries).ToList();
                 Write(manifestPath, entries);
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            finally { Sync.Release(); }
         }
-        finally { Sync.Release(); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     /// <summary>The recorded entry for a file whose bytes still hash to what was

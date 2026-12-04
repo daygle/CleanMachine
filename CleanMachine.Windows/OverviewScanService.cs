@@ -21,10 +21,6 @@ public sealed class OverviewScanService
     private static DateTimeOffset _cachedAt;
     private static Task<OverviewScanResult>? _inFlight;
     private static int _generation;
-    private static IReadOnlyList<CleanupItem>? _windowsItems;
-    private static DateTimeOffset _windowsItemsAt;
-    private static Task<IReadOnlyList<CleanupItem>?>? _windowsItemsTask;
-    private static int _windowsItemsGeneration;
 
     /// <summary>Drops the cached summaries so the next scan recomputes everything.
     /// Also orphans any in-flight scan: its (now stale) result will not be cached.</summary>
@@ -38,9 +34,6 @@ public sealed class OverviewScanService
             // Any scan already running is now stale; the next call starts fresh.
             // Its result is discarded on completion (generation mismatch below).
             _inFlight = null;
-            _windowsItems = null;
-            _windowsItemsTask = null;
-            _windowsItemsAt = default;
         }
     }
 
@@ -111,63 +104,12 @@ public sealed class OverviewScanService
         catch { return new AreaSummary("Scan failed"); }
     }
 
-    /// <summary>Scans every Windows Cleanup category, respecting the user's
-    /// exclusions, and caches the raw result alongside the area summaries (so the
-    /// Windows Cleanup page and the Overview card share one scan). Returns null on
-    /// failure; callers degrade gracefully.</summary>
-    public static async Task<IReadOnlyList<CleanupItem>?> ScanWindowsItemsAsync()
-    {
-        Task<IReadOnlyList<CleanupItem>?> scan;
-        lock (Gate)
-        {
-            if (_windowsItems is not null && DateTimeOffset.UtcNow - _windowsItemsAt < CacheLifetime)
-                return _windowsItems;
-            if (_windowsItemsTask is null)
-            {
-                _windowsItemsGeneration = _generation;
-                _windowsItemsTask = Task.Run(async () =>
-                {
-                    try
-                    {
-                        var settings = await AppSettings.LoadAsync();
-                        // Already on a thread-pool thread (the outer Task.Run), so the
-                        // scan runs inline: a second nested Task.Run only added
-                        // scheduling latency to the slowest Overview scan.
-                        return (IReadOnlyList<CleanupItem>?)new WindowsCleanupService().Scan(settings.ExcludedPaths);
-                    }
-                    catch { return null; }
-                });
-            }
-            scan = _windowsItemsTask;
-        }
-
-        var result = await scan;
-
-        lock (Gate)
-        {
-            // Only the scan that still owns the slot may update the cache: a failed
-            // scan must not stick (the next call retries), and if the cache was
-            // invalidated while this scan ran - or a newer scan has since taken the
-            // slot - this (possibly stale) result must be discarded without clobbering
-            // the newer in-flight task. Mirrors ScanAllAsync's ReferenceEquals guard.
-            if (!ReferenceEquals(_windowsItemsTask, scan)) return result;
-            _windowsItemsTask = null;
-            if (result is not null && _windowsItemsGeneration == _generation)
-            {
-                _windowsItems = result;
-                _windowsItemsAt = DateTimeOffset.UtcNow;
-            }
-        }
-        return result;
-    }
-
     private static async Task<AreaSummary> ScanWindowsAsync()
     {
         try
         {
-            var items = await ScanWindowsItemsAsync();
-            if (items is null) return new AreaSummary("Scan failed");
             var settings = await AppSettings.LoadAsync();
+            var items = await Task.Run(() => new WindowsCleanupService().Scan(settings.ExcludedPaths));
             // Match what Quick Clean can actually remove. Review/Advanced
             // categories are listed and measurable on the Windows Cleanup page, but
             // no automatic or Quick Clean run sweeps them, so counting their bytes

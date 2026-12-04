@@ -72,18 +72,7 @@ public sealed class TrayIcon : IDisposable
     /// in sequence. Same thread contract as <see cref="QuickCleanRequested"/>; the
     /// subscriber combines and reports the totals.</summary>
     public event Action? CleanEverythingRequested;
-    /// <summary>Set while our own <see cref="CleaningActivity"/> scope is open, so the
-    /// menu can grey the Quick Clean items out while a run is in progress. Cleanups
-    /// started outside the tray still grey the menu through the same flag: it tracks
-    /// <see cref="CleaningActivity.IsActive"/>, which every path flips. The internal
-    /// test hook <see cref="QuickCleanInFlightForTest"/> exposes it.</summary>
-    private volatile bool _quickCleanInFlight;
-
-    /// <summary>The flag that decides whether the menu's five clean items are greyed
-    /// right now. Internal so tests can verify the constructor's initial read and the
-    /// <see cref="CleaningActivity.Changed"/> subscription end-to-end without having
-    /// to right-click a real tray icon.</summary>
-    internal bool QuickCleanInFlightForTest => _quickCleanInFlight;
+    internal bool QuickCleanInFlightForTest => CleaningActivity.IsActive;
 
     public TrayIcon(IntPtr icon, string tip, uint id = 1)
     {
@@ -92,10 +81,6 @@ public sealed class TrayIcon : IDisposable
         _id = id;
         _wndProc = WndProc;
         _hwnd = CreateMessageWindow();
-        // The four Quick Clean items stay greyed while any clean is running - ours
-        // or one started elsewhere (the Overview cards, a schedule, the agent).
-        _quickCleanInFlight = CleaningActivity.IsActive;
-        CleaningActivity.Changed += OnCleaningActivityChanged;
     }
 
     public void Show()
@@ -139,7 +124,6 @@ public sealed class TrayIcon : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        CleaningActivity.Changed -= OnCleaningActivityChanged;
         Hide();
         if (_hwnd != IntPtr.Zero)
         {
@@ -159,8 +143,6 @@ public sealed class TrayIcon : IDisposable
         szTip = _tip,
         Anonymous = new NOTIFYICONDATAW_UNION { uVersion = 5 }
     };
-
-    private void OnCleaningActivityChanged(bool active) => _quickCleanInFlight = active;
 
     /// <summary>Every row of the right-click menu, in drawn order, with each item's
     /// command id and enabled state - a pure model of exactly the menu
@@ -234,7 +216,7 @@ public sealed class TrayIcon : IDisposable
         {
             // Draw exactly what BuildMenu describes, so the tested model and the
             // real menu can never drift apart.
-            foreach (var item in BuildMenu(_quickCleanInFlight))
+            foreach (var item in BuildMenu(CleaningActivity.IsActive))
             {
                 if (item.IsSeparator)
                     AppendMenu(menu, MF_SEPARATOR, UIntPtr.Zero, null);

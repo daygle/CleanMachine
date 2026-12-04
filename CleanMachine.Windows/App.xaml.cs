@@ -108,7 +108,7 @@ public partial class App : Application
             catch { /* the startup clean is best-effort, like every automatic run */ }
         }
         if (settings.RequiresBackgroundAgent)
-            StartBackgroundAgent(settings);
+            StartBackgroundAgent();
         // Bring logon startup in line with the saved choice: the packaged startup
         // task (which also retires the Run value older versions wrote), or on an
         // unpackaged build a repair of a Run value left pointing at a deleted
@@ -210,7 +210,7 @@ public partial class App : Application
             var settings = await AppSettings.LoadAsync();
             var schedule = settings.Schedules.FirstOrDefault(s =>
                 s.Id.Equals(scheduleId, StringComparison.OrdinalIgnoreCase));
-            if (schedule is null || !schedule.Enabled) return;
+            if (schedule is null || !schedule.Enabled || !ScheduledTask.HasWork(schedule, settings.ProtectedBrowsers)) return;
             await ScheduleService.RunAsync(schedule, settings);
         }
         catch { /* a headless run must never surface a dialog or crash the process */ }
@@ -226,14 +226,14 @@ public partial class App : Application
     public Task<global::Windows.ApplicationModel.StartupTaskState?> ApplyBackgroundServices(AppSettings settings)
     {
         if (settings.RequiresBackgroundAgent)
-            StartBackgroundAgent(settings);
+            StartBackgroundAgent();
         else
             StopBackgroundAgent();
 
         return StartupRegistration.SetEnabledAsync(settings.ShouldStartWithWindows, Environment.ProcessPath);
     }
 
-    public void StartBackgroundAgent(AppSettings? settings = null)
+    public void StartBackgroundAgent()
     {
         Task? previous;
         int generation;
@@ -645,8 +645,9 @@ public partial class App : Application
     private Task? StopBackgroundAgentCore()
     {
         _agentCts?.Cancel();
+        // Retain the task until it completes so every replacement waits for the
+        // same outgoing run, even when several settings changes arrive in a row.
         var task = _agentTask;
-        _agentTask = null;
         _agent?.Dispose();
         _agent = null;
         _agentCts = null;

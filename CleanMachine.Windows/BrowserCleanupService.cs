@@ -140,22 +140,26 @@ public sealed class BrowserCleanupService
     /// <summary>Detects every catalog browser and, for installed ones, sizes each
     /// cleanable item. Runs on a background thread; cache enumeration can take a moment.</summary>
     public Task<IReadOnlyList<BrowserScan>> DetectAndScanAsync(CancellationToken token = default)
-        => Task.Run<IReadOnlyList<BrowserScan>>(() => BrowserCatalog.Browsers.Select(ScanBrowser).ToArray(), token);
+        => Task.Run<IReadOnlyList<BrowserScan>>(
+            () => BrowserCatalog.Browsers.Select(browser => ScanBrowser(browser, token)).ToArray(), token);
 
-    private static BrowserScan ScanBrowser(BrowserDefinition browser)
+    private static BrowserScan ScanBrowser(BrowserDefinition browser, CancellationToken token)
     {
-        var installed = BrowserCatalog.IsInstalled(browser);
-        var profiles = installed ? BrowserCatalog.Profiles(browser) : [];
+        token.ThrowIfCancellationRequested();
+        var profiles = BrowserCatalog.Profiles(browser, token);
+        var installed = IsInstalled(browser, profiles);
         var userData = installed ? browser.UserDataRoots.Where(Directory.Exists).ToArray() : [];
         var items = new List<BrowserItemInfo>();
 
         foreach (var definition in BrowserCatalog.ItemsFor(browser.Family))
         {
+            token.ThrowIfCancellationRequested();
             long bytes = 0;
             var files = 0;
             if (installed && !BrowserCatalog.IsPreferenceEdit(definition.Id))
             {
-                foreach (var file in ResolvePaths(browser, definition.Id, profiles, userData).SelectMany(EnumerateFiles))
+                foreach (var file in ResolvePaths(browser, definition.Id, profiles, userData)
+                             .SelectMany(path => FileEnumeration.Files(path, token)))
                 {
                     try { bytes += new FileInfo(file).Length; files++; }
                     catch (IOException) { }
@@ -216,25 +220,28 @@ public sealed class BrowserCleanupService
                 {
                     token.ThrowIfCancellationRequested();
                     var browser = BrowserCatalog.Find(browserId);
-                    if (browser is null || !BrowserCatalog.IsInstalled(browser)) continue;
+                    if (browser is null) continue;
 
                     var definition = BrowserCatalog.ItemsFor(browser.Family)
                         .FirstOrDefault(i => i.Id.Equals(requestedItemId, StringComparison.OrdinalIgnoreCase));
                     if (definition is null) continue;
                     var itemId = definition.Id;
+                    var profiles = BrowserCatalog.Profiles(browser, token);
+                    if (!IsInstalled(browser, profiles)) continue;
+
                     if (browser.Family == BrowserFamily.Firefox && itemId is "history" or "download-history")
                     {
                         skipped.Add(new(browserId + ":" + itemId, "Use Firefox to clear history without deleting bookmarks."));
                         continue;
                     }
-                    if (!requireBrowsersClosed && definition.Destructive
+
+                    var userData = browser.UserDataRoots.Where(Directory.Exists).ToArray();
+                    if ((requireBrowsersClosed || definition.Destructive)
                         && GetRunningBrowsers(browser.ProcessNames).Count > 0)
                     {
-                        skipped.Add(new(browserId + ":" + itemId, "Browser reopened; saved data was not touched."));
+                        skipped.Add(new(browserId + ":" + itemId, "Browser is running; this item was skipped."));
                         continue;
                     }
-                    var profiles = BrowserCatalog.Profiles(browser);
-                    var userData = browser.UserDataRoots.Where(Directory.Exists).ToArray();
 
                     if (BrowserCatalog.IsPreferenceEdit(itemId))
                     {
@@ -283,21 +290,10 @@ public sealed class BrowserCleanupService
         return paths.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    private static IEnumerable<string> EnumerateFiles(string path)
-    {
-        try
-        {
-            if (File.Exists(path)) return (string[])[path];
-            // Deliberately lazy: callers size everything (ScanBrowser) or stop early
-            // at a UI cap (ListItemFiles), so materialising the whole tree here would
-            // walk tens of thousands of cache files even when only the first few
-            // hundred are needed.
-            return FileEnumeration.Files(path);
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-        return [];
-    }
+    private static bool IsInstalled(BrowserDefinition browser, IReadOnlyList<string> profiles)
+        => browser.Family == BrowserFamily.InternetExplorer
+            ? BrowserCatalog.IsInstalled(browser)
+            : profiles.Count > 0;
 
     /// <summary>The individual files an item's clean would remove for a browser, with
     /// sizes, for the detail drill-down. An item can map to several roots (cache
@@ -306,16 +302,14 @@ public sealed class BrowserCleanupService
     public IReadOnlyList<CleanupFileDetail> ListItemFiles(string browserId, string itemId, int max = 500)
     {
         var browser = BrowserCatalog.Find(browserId);
-        if (browser is null || !BrowserCatalog.IsInstalled(browser)) return [];
+        if (browser is null || max <= 0) return [];
         var profiles = BrowserCatalog.Profiles(browser);
+        if (!IsInstalled(browser, profiles)) return [];
         var userData = browser.UserDataRoots.Where(Directory.Exists).ToArray();
         var files = new List<CleanupFileDetail>();
         foreach (var path in ResolvePaths(browser, itemId, profiles, userData))
         {
-            // EnumerateFiles is lazy: stop at the cap rather than walking an
-            // entire large cache just to show a few hundred rows.
-            if (files.Count >= max) return files;
-            foreach (var file in EnumerateFiles(path))
+            foreach (var file in FileEnumeration.Files(path))
             {
                 try { files.Add(new CleanupFileDetail(file, new FileInfo(file).Length)); }
                 catch (IOException) { }
