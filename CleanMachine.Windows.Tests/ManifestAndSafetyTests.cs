@@ -89,7 +89,7 @@ public sealed class ManifestAndSafetyTests
     [Fact]
     public async Task EmptyRegistryReviewDoesNotCreateBackup()
     {
-        var review = await new RegistryCareService().PrepareReviewAsync([]);
+        var review = await new RegistryCareService().PrepareReviewAsync([], TestContext.Current.CancellationToken);
         Assert.Empty(review.Findings);
     }
 
@@ -174,7 +174,7 @@ public sealed class ManifestAndSafetyTests
         var delays = 0;
         var result = await RegistryCareService.ExportKeyWithRetryAsync(
             "Software\\Whatever", "unused.reg",
-            token: default,
+            token: TestContext.Current.CancellationToken,
             exportOnce: (_, _) => ++calls == 1
                 ? throw new InvalidOperationException("Registry backup export failed (exit code 1).")
                 : Task.FromResult(backup),
@@ -193,7 +193,7 @@ public sealed class ManifestAndSafetyTests
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             RegistryCareService.ExportKeyWithRetryAsync(
                 "Software\\Whatever", "unused.reg",
-                token: default,
+                token: TestContext.Current.CancellationToken,
                 exportOnce: (_, _) => { calls++; throw new InvalidOperationException("Registry backup export failed."); },
                 delayAsync: () => { delays++; return Task.CompletedTask; }));
 
@@ -208,7 +208,7 @@ public sealed class ManifestAndSafetyTests
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             RegistryCareService.ExportKeyWithRetryAsync(
                 "Software\\Whatever", "unused.reg",
-                token: default,
+                token: TestContext.Current.CancellationToken,
                 attempts: 1,
                 exportOnce: (_, _) => { calls++; throw new InvalidOperationException("Registry backup export failed."); },
                 delayAsync: () => throw new InvalidOperationException("delay must never run")));
@@ -279,7 +279,7 @@ public sealed class ManifestAndSafetyTests
             new RegistryFinding("HKCU", "low", "review", true, 69),
             new RegistryFinding("HKCU", "unsafe", "review", false, 100)
         };
-        var review = await service.PrepareReviewAsync(findings);
+        var review = await service.PrepareReviewAsync(findings, TestContext.Current.CancellationToken);
         // Risk/confidence alone do not authorize arbitrary registry paths.
         Assert.Empty(review.Findings);
     }
@@ -419,7 +419,8 @@ public sealed class ManifestAndSafetyTests
     [Fact]
     public async Task CleaningNothingReturnsEmptyReport()
     {
-        var report = await new WindowsCleanupService().CleanSelectedAsync([], new WindowsCleanupOptions());
+        var report = await new WindowsCleanupService().CleanSelectedAsync([], new WindowsCleanupOptions(),
+            cancellationToken: TestContext.Current.CancellationToken);
         Assert.Equal(0, report.Result.ItemsRemoved);
         Assert.Empty(report.Skipped);
     }
@@ -439,7 +440,8 @@ public sealed class ManifestAndSafetyTests
             "not-a-catalog-category", "Test", "Unknown", "", CleanupRisk.Safe, true, CleanupKind.RegistryValues,
             Path: @"Software\Microsoft\Windows\CurrentVersion\Run");
 
-        var report = await new WindowsCleanupService().CleanSelectedAsync((CleanupCategory[])[unknown], new WindowsCleanupOptions());
+        var report = await new WindowsCleanupService().CleanSelectedAsync((CleanupCategory[])[unknown], new WindowsCleanupOptions(),
+            cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal(0, report.Result.ItemsRemoved);
         Assert.Contains(report.Skipped, issue => issue.Path == unknown.Id);
@@ -479,7 +481,7 @@ public sealed class ManifestAndSafetyTests
     [Fact]
     public async Task CleaningEmptyReviewRemovesNothing()
     {
-        var result = await new RegistryCareService().CleanAsync(new RegistryReview([], []));
+        var result = await new RegistryCareService().CleanAsync(new RegistryReview([], []), TestContext.Current.CancellationToken);
         Assert.Equal(0, result.Removed);
         Assert.Empty(result.Skipped);
     }
@@ -491,7 +493,7 @@ public sealed class ManifestAndSafetyTests
         (RegistryFinding[])[
             new RegistryFinding("HKCU", @"Software\NotAnAllowedRoot", "unsafe target", true, 90)
         ], []);
-        var result = await new RegistryCareService().CleanAsync(review);
+        var result = await new RegistryCareService().CleanAsync(review, TestContext.Current.CancellationToken);
         Assert.Equal(0, result.Removed);
         Assert.Single(result.Skipped);
     }
@@ -505,7 +507,7 @@ public sealed class ManifestAndSafetyTests
                 @"Software\Microsoft\Windows\CurrentVersion\Uninstall\CleanMachineTestKeyDoesNotExist",
                 "no removal command", true, 75)
         ], []);
-        var result = await new RegistryCareService().CleanAsync(review);
+        var result = await new RegistryCareService().CleanAsync(review, TestContext.Current.CancellationToken);
         Assert.Equal(0, result.Removed);
         Assert.Single(result.Skipped);
     }
@@ -696,7 +698,7 @@ public sealed class ManifestAndSafetyTests
         // No supported browser should be running in the test host; the call must
         // return an empty still-running list immediately (no 5s grace wait).
         var sw = System.Diagnostics.Stopwatch.StartNew();
-        var stillRunning = await BrowserCleanupService.CloseRunningBrowsersAsync([]);
+        var stillRunning = await BrowserCleanupService.CloseRunningBrowsersAsync([], TestContext.Current.CancellationToken);
         Assert.Empty(stillRunning);
         Assert.True(sw.ElapsedMilliseconds < 1000, $"took {sw.ElapsedMilliseconds}ms");
     }
@@ -808,11 +810,12 @@ public sealed class ManifestAndSafetyTests
 
         var service = new RegistryCareService();
         var review = await service.PrepareReviewAsync(
-            (RegistryFinding[])[new RegistryFinding("HKCU", path, "orphaned value", true, 75, "File Extensions", "RemoveMe")]);
+            (RegistryFinding[])[new RegistryFinding("HKCU", path, "orphaned value", true, 75, "File Extensions", "RemoveMe")],
+            TestContext.Current.CancellationToken);
         Assert.NotEmpty(review.Backups);
         try
         {
-            var result = await new RegistryCareService().CleanAsync(review);
+            var result = await new RegistryCareService().CleanAsync(review, TestContext.Current.CancellationToken);
 
             Assert.Equal(1, result.Removed);
             Assert.Empty(result.Skipped);
@@ -839,7 +842,7 @@ public sealed class ManifestAndSafetyTests
 
         var validBackup = Path.Combine(Path.GetTempPath(), $"cleanmachine-registry-test-{Guid.NewGuid():N}.reg");
         var missingBackup = Path.Combine(Path.GetTempPath(), $"cleanmachine-registry-test-{Guid.NewGuid():N}.reg");
-        await File.WriteAllTextAsync(validBackup, "Windows Registry Editor Version 5.00\n");
+        await File.WriteAllTextAsync(validBackup, "Windows Registry Editor Version 5.00\n", TestContext.Current.CancellationToken);
         try
         {
             var review = new RegistryReview(
@@ -850,7 +853,7 @@ public sealed class ManifestAndSafetyTests
                 new RegistryBackup(validBackup, DateTimeOffset.UtcNow),
                 new RegistryBackup(missingBackup, DateTimeOffset.UtcNow)
             ]);
-            var result = await new RegistryCareService().CleanAsync(review);
+            var result = await new RegistryCareService().CleanAsync(review, TestContext.Current.CancellationToken);
 
             Assert.Equal(0, result.Removed);
             Assert.Single(result.Skipped);
@@ -1458,7 +1461,8 @@ public sealed class ManifestAndSafetyTests
     public async Task RunProcessAsyncReportsWhyACommandFailed()
     {
         var outcome = await ScheduleService.RunProcessAsync(
-            "schtasks.exe", @"/Query /TN ""\CleanMachine\ThisTaskMustNotExist"" /FO LIST /V", default);
+            "schtasks.exe", @"/Query /TN ""\CleanMachine\ThisTaskMustNotExist"" /FO LIST /V",
+            TestContext.Current.CancellationToken);
 
         Assert.False(outcome.Success);
         Assert.NotEqual(0, outcome.ExitCode);
@@ -1470,7 +1474,7 @@ public sealed class ManifestAndSafetyTests
     [Fact]
     public async Task RunProcessAsyncReportsSuccessWithoutAReason()
     {
-        var outcome = await ScheduleService.RunProcessAsync("schtasks.exe", "/Query /FO LIST", default);
+        var outcome = await ScheduleService.RunProcessAsync("schtasks.exe", "/Query /FO LIST", TestContext.Current.CancellationToken);
 
         Assert.True(outcome.Success);
         Assert.Equal(0, outcome.ExitCode);
@@ -1510,7 +1514,7 @@ public sealed class ManifestAndSafetyTests
             // A harmless stand-in for a real task action, including an apostrophe in
             // the value it echoes: that is the quoting this path has to survive.
             await File.WriteAllTextAsync(scriptPath,
-                $"Set-Content -LiteralPath '{marker}' -Value 'ran'\n");
+                $"Set-Content -LiteralPath '{marker}' -Value 'ran'\n", TestContext.Current.CancellationToken);
 
             var action = $"powershell.exe -NoProfile -NonInteractive -File \"{scriptPath}\"";
             // schtasks rejects any /TR action over 261 characters outright.
@@ -1527,10 +1531,10 @@ public sealed class ManifestAndSafetyTests
             var escaped = action.Replace("\"", "\\\"");
             var created = await ScheduleService.RunProcessAsync("schtasks.exe",
                 $"/Create /TN \"{taskName}\" /TR \"{escaped}\" /SC ONCE /ST {start:HH:mm} /RL LIMITED /F",
-                default);
+                TestContext.Current.CancellationToken);
             Assert.True(created.Success, $"schtasks /Create failed: {created.Reason}");
 
-            var run = await ScheduleService.RunProcessAsync("schtasks.exe", $"/Run /TN \"{taskName}\"", default);
+            var run = await ScheduleService.RunProcessAsync("schtasks.exe", $"/Run /TN \"{taskName}\"", TestContext.Current.CancellationToken);
             Assert.True(run.Success, $"schtasks /Run failed: {run.Reason}");
 
             // The task is fire-and-forget, so poll for the marker rather than
@@ -1539,7 +1543,7 @@ public sealed class ManifestAndSafetyTests
             // budget is generous and a failure is explained rather than asserted.
             var deadline = DateTime.UtcNow.AddSeconds(90);
             while (!File.Exists(marker) && DateTime.UtcNow < deadline)
-                await Task.Delay(250);
+                await Task.Delay(250, TestContext.Current.CancellationToken);
 
             Assert.True(File.Exists(marker),
                 $"The task was started but its action did not write the marker within 90s. " +
@@ -1547,7 +1551,8 @@ public sealed class ManifestAndSafetyTests
         }
         finally
         {
-            await ScheduleService.RunProcessAsync("schtasks.exe", $"/Delete /TN \"{taskName}\" /F", default);
+            // Not the test's token: the task must be removed even if the test is cancelled.
+            await ScheduleService.RunProcessAsync("schtasks.exe", $"/Delete /TN \"{taskName}\" /F", CancellationToken.None);
             try { Directory.Delete(directory, recursive: true); } catch { }
         }
     }

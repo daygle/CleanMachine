@@ -22,8 +22,8 @@ public sealed class AuditSafetyTests
         Directory.CreateSymbolicLink(link, outside);
         var target = Path.Combine(link, "Cache");
         Assert.True(NativeSafety.IsReparsePoint(Path.Combine(target, "keep.txt")));
-        Assert.Empty(FileEnumeration.Files(target));
-        var result = BrowserCleanupService.DeletePath(target, null, null, default);
+        Assert.Empty(FileEnumeration.Files(target, TestContext.Current.CancellationToken));
+        var result = BrowserCleanupService.DeletePath(target, null, null, TestContext.Current.CancellationToken);
         Assert.Equal(0, result.Removed);
         Assert.Equal("valuable data", File.ReadAllText(file));
         Directory.Delete(link);
@@ -36,7 +36,7 @@ public sealed class AuditSafetyTests
         var cache = Directory.CreateDirectory(Path.Combine(scratch.Root, "cache")).FullName;
         var excluded = Directory.CreateDirectory(Path.Combine(cache, "keep-empty")).FullName;
         File.WriteAllText(Path.Combine(cache, "junk"), "1234");
-        var result = BrowserCleanupService.DeletePath(cache, new HashSet<string> { excluded }, null, default);
+        var result = BrowserCleanupService.DeletePath(cache, new HashSet<string> { excluded }, null, TestContext.Current.CancellationToken);
         Assert.Equal(1, result.Removed);
         Assert.Equal(4, result.Bytes);
         Assert.True(Directory.Exists(excluded));
@@ -65,7 +65,7 @@ public sealed class AuditSafetyTests
             if (enumerations > 1) throw new InvalidOperationException("Selection cannot be replayed");
             yield return ("not-a-browser", "cache");
         }
-        var report = await new BrowserCleanupService().CleanItemsAsync(Selection());
+        var report = await new BrowserCleanupService().CleanItemsAsync(Selection(), TestContext.Current.CancellationToken);
         Assert.Equal(1, enumerations);
         Assert.Equal(0, report.Result.ItemsRemoved);
     }
@@ -139,24 +139,24 @@ public sealed class AuditSafetyTests
     {
         using var scratch = new Scratch();
         var file = Path.Combine(scratch.Root, "backup.reg");
-        await File.WriteAllTextAsync(file, "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\" + RunRoot + "]\r\n\"App\"=\"old\"\r\n");
+        await File.WriteAllTextAsync(file, "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\" + RunRoot + "]\r\n\"App\"=\"old\"\r\n", TestContext.Current.CancellationToken);
         var finding = new RegistryFinding("HKCU", RunRoot, "missing program", true, 75, "Windows Startup", "App");
         var review = new RegistryReview((RegistryFinding[])[finding], (RegistryBackup[])[new RegistryBackup(file, DateTimeOffset.UtcNow)]);
-        Assert.False(await RegistryCareService.VerifyReviewBackupsAsync(review, []));
+        Assert.False(await RegistryCareService.VerifyReviewBackupsAsync(review, [], TestContext.Current.CancellationToken));
         var manifest = Path.Combine(scratch.Root, "provenance.json");
         BackupProvenance.Record(manifest, file, RunRoot, DateTimeOffset.UtcNow);
         var entries = BackupProvenance.Load(manifest);
-        Assert.True(await RegistryCareService.VerifyReviewBackupsAsync(review, entries));
+        Assert.True(await RegistryCareService.VerifyReviewBackupsAsync(review, entries, TestContext.Current.CancellationToken));
         Assert.False(await RegistryCareService.VerifyReviewBackupsAsync(review with
         {
             Backups = (RegistryBackup[])[review.Backups[0], new RegistryBackup(Path.Combine(scratch.Root, "missing.reg"), DateTimeOffset.UtcNow)]
-        }, entries));
+        }, entries, TestContext.Current.CancellationToken));
         Assert.False(await RegistryCareService.VerifyReviewBackupsAsync(review with
         {
             Findings = (RegistryFinding[])[finding, finding with { Path = RunRoot + "Once" }]
-        }, entries));
-        await File.AppendAllTextAsync(file, "tampered");
-        Assert.False(await RegistryCareService.VerifyReviewBackupsAsync(review, entries));
+        }, entries, TestContext.Current.CancellationToken));
+        await File.AppendAllTextAsync(file, "tampered", TestContext.Current.CancellationToken);
+        Assert.False(await RegistryCareService.VerifyReviewBackupsAsync(review, entries, TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -186,11 +186,11 @@ public sealed class AuditSafetyTests
     {
         using var scratch = new Scratch();
         var path = Path.Combine(scratch.Root, "bad.reg");
-        await File.WriteAllTextAsync(path, header);
-        Assert.False(await RegistryCareService.ValidateBackupAsync(new(path, DateTimeOffset.UtcNow)));
+        await File.WriteAllTextAsync(path, header, TestContext.Current.CancellationToken);
+        Assert.False(await RegistryCareService.ValidateBackupAsync(new(path, DateTimeOffset.UtcNow), TestContext.Current.CancellationToken));
         var text = Path.Combine(scratch.Root, "note.txt");
-        await File.WriteAllTextAsync(text, "REGEDIT4");
-        Assert.False(await RegistryCareService.ValidateBackupAsync(new(text, DateTimeOffset.UtcNow)));
+        await File.WriteAllTextAsync(text, "REGEDIT4", TestContext.Current.CancellationToken);
+        Assert.False(await RegistryCareService.ValidateBackupAsync(new(text, DateTimeOffset.UtcNow), TestContext.Current.CancellationToken));
     }
 
     [Theory]
@@ -215,17 +215,18 @@ public sealed class AuditSafetyTests
     [Fact]
     public void FailedCancelledAndEmptySchedulesNeverApplyPowerActions()
     {
+        var token = TestContext.Current.CancellationToken;
         var schedule = new CleanupSchedule { WindowsCategoryIds = ["system-temp"], AfterClean = ScheduleAction.Shutdown };
-        Assert.True(ScheduleService.MayApplyPowerAction(schedule, [], default));
-        Assert.False(ScheduleService.MayApplyPowerAction(schedule, (CleanupIssue[])[new("Windows cleanup failed", "error")], default));
+        Assert.True(ScheduleService.MayApplyPowerAction(schedule, [], token));
+        Assert.False(ScheduleService.MayApplyPowerAction(schedule, (CleanupIssue[])[new("Windows cleanup failed", "error")], token));
         CleanupIssue busy = new("a.tmp", "Locked or unavailable", InUse: true);
-        Assert.True(ScheduleService.MayApplyPowerAction(schedule, (CleanupIssue[])[busy], default));
-        Assert.False(ScheduleService.MayApplyPowerAction(schedule, (CleanupIssue[])[busy, new("b.tmp", "Access denied")], default));
-        Assert.False(ScheduleService.MayApplyPowerAction(new CleanupSchedule(), [], default));
+        Assert.True(ScheduleService.MayApplyPowerAction(schedule, (CleanupIssue[])[busy], token));
+        Assert.False(ScheduleService.MayApplyPowerAction(schedule, (CleanupIssue[])[busy, new("b.tmp", "Access denied")], token));
+        Assert.False(ScheduleService.MayApplyPowerAction(new CleanupSchedule(), [], token));
         Assert.False(ScheduleService.MayApplyPowerAction(new CleanupSchedule
         {
             WindowsCategoryIds = ["stale-category"], AfterClean = ScheduleAction.Shutdown
-        }, [], default));
+        }, [], token));
         using var cts = new CancellationTokenSource();
         cts.Cancel();
         Assert.False(ScheduleService.MayApplyPowerAction(schedule, [], cts.Token));
@@ -311,7 +312,7 @@ public sealed class AuditSafetyTests
         Directory.CreateDirectory(Path.Combine(scratch.Root, "nested"));
         File.WriteAllText(Path.Combine(scratch.Root, "one"), "1234");
         File.WriteAllText(Path.Combine(scratch.Root, "nested", "two"), "abc");
-        var result = AppCleanupService.SizeDirectory(scratch.Root, "Test");
+        var result = AppCleanupService.SizeDirectory(scratch.Root, "Test", TestContext.Current.CancellationToken);
         Assert.Equal(2, result.FileCount);
         Assert.Equal(7, result.Bytes);
     }
@@ -329,10 +330,10 @@ public sealed class AuditSafetyTests
     {
         using var scratch = new Scratch();
         var path = Path.Combine(scratch.Root, "backup.reg");
-        await File.WriteAllTextAsync(path, "REGEDIT4\r\n");
-        Assert.True(await RegistryCareService.ValidateBackupAsync(new(path, DateTimeOffset.UtcNow)));
-        await File.WriteAllTextAsync(path, "Windows Registry Editor Version 5.00\r\n", System.Text.Encoding.Unicode);
-        Assert.True(await RegistryCareService.ValidateBackupAsync(new(path, DateTimeOffset.UtcNow)));
+        await File.WriteAllTextAsync(path, "REGEDIT4\r\n", TestContext.Current.CancellationToken);
+        Assert.True(await RegistryCareService.ValidateBackupAsync(new(path, DateTimeOffset.UtcNow), TestContext.Current.CancellationToken));
+        await File.WriteAllTextAsync(path, "Windows Registry Editor Version 5.00\r\n", System.Text.Encoding.Unicode, TestContext.Current.CancellationToken);
+        Assert.True(await RegistryCareService.ValidateBackupAsync(new(path, DateTimeOffset.UtcNow), TestContext.Current.CancellationToken));
     }
 
     [Fact]
