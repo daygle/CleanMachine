@@ -1,6 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <!-- xunit v3 test projects are standalone executables. -->
+    <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
@@ -14,7 +16,10 @@
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2"
                       ExcludeAssets="build;buildTransitive" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
-    <PackageReference Include="xunit" Version="2.9.3" />
+    <!-- The mtp-off variant keeps the VSTest runner, which plain `dotnet test` needs:
+         xunit.v3 itself uses Microsoft.Testing.Platform, and the .NET 10 SDK refuses
+         to run that through VSTest. -->
+    <PackageReference Include="xunit.v3.mtp-off" Version="4.0.4" />
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" />
   </ItemGroup>
 </Project>
