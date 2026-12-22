@@ -96,7 +96,7 @@ public sealed class RepositoryAuditTests
             => new(id, "Test", id, "", CleanupRisk.Safe, true, kind);
 
         var (bytes, entries) = WindowsCleanupService.Totals(
-        [
+        (CleanupItem[])[
             new CleanupItem(Category("files", CleanupKind.Files), 1000),
             new CleanupItem(Category("history", CleanupKind.RegistryValues), 7),
             new CleanupItem(Category("bin", CleanupKind.RecycleBin), 24)
@@ -118,7 +118,7 @@ public sealed class RepositoryAuditTests
 
         Assert.False(File.Exists(manifest));
         Assert.Null(BackupProvenance.Match(export,
-            [new BackupProvenanceEntry { FileName = "large.reg", KeyRoot = @"Software\Test", Sha256 = "00" }]));
+            (BackupProvenanceEntry[])[new BackupProvenanceEntry { FileName = "large.reg", KeyRoot = @"Software\Test", Sha256 = "00" }]));
     }
 
     [Fact]
