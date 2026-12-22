@@ -627,10 +627,8 @@ public sealed partial class CleanerPage : Page
                 if (stillRunning.Count > 0)
                 {
                     var remaining = string.Join(", ", stillRunning.Select(p => BrowserCleanupService.DisplayNameForProcess(p, cleaning)));
-                    await new ActivityStore().AddAsync(new ActivityEntry(
-                        DateTimeOffset.UtcNow,
-                        "Browser Cleanup",
-                        $"Manual clean could not start because these browsers remained open: {remaining}."));
+                    await ActivityStore.TryAddAsync("Browser Cleanup",
+                        $"Manual clean could not start because these browsers remained open: {remaining}.");
                     Progress.Visibility = Visibility.Collapsed;
                     StatusText.Text = $"{remaining} is still open, so nothing was cleaned. CleanMachine never force-closes a browser window - save your work, close it yourself, then try again.";
                     return;
@@ -663,11 +661,9 @@ public sealed partial class CleanerPage : Page
                     return $"{browser?.Name ?? selection.BrowserId} - {item?.Name ?? selection.ItemId}";
                 })
                 .ToList();
-            await new ActivityStore().AddAsync(new ActivityEntry(
-                DateTimeOffset.UtcNow,
-                "Browser Cleanup",
+            await ActivityStore.TryAddAsync("Browser Cleanup",
                 $"Manual clean - removed {report.Result.ItemsRemoved:N0} item(s), {AppNotifications.FormatBytes(report.Result.BytesRecovered)} recovered, {report.Skipped.Count:N0} skipped.",
-                details.Count > 0 ? details : null));
+                details.Count > 0 ? details : null);
             var completion = $"Complete: {report.Result.ItemsRemoved:N0} file(s) removed, " +
                              $"{AppNotifications.FormatBytes(report.Result.BytesRecovered)} recovered, " +
                              $"{report.Skipped.Count:N0} skipped.";
@@ -678,10 +674,7 @@ public sealed partial class CleanerPage : Page
         }
         catch (Exception ex)
         {
-            await new ActivityStore().AddAsync(new ActivityEntry(
-                DateTimeOffset.UtcNow,
-                "Browser Cleanup",
-                $"Manual clean failed: {ex.Message}"));
+            await ActivityStore.TryAddAsync("Browser Cleanup", $"Manual clean failed: {ex.Message}");
             // Includes the InvalidOperationException thrown when browsers are open.
             StatusText.Text = ex.Message;
         }

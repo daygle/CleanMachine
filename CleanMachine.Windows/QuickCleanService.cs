@@ -8,7 +8,7 @@ public enum QuickCleanArea { Browsers, Windows, Registry, Apps }
 /// <para><see cref="Examined"/> is how many cleanup candidates the run actually
 /// looked at. It separates "the user configured nothing, so nothing happened"
 /// (0) from "the run inspected real candidates and removed none" (&gt; 0) -
-/// see <see cref="ShouldRecordActivity"/>. Defaults to 0 so every existing
+/// see <see cref="QuickCleanService.ShouldRecordActivity"/>. Defaults to 0 so every existing
 /// construction site keeps compiling.</para></summary>
 public sealed record QuickCleanResult(int Items, long Bytes, IReadOnlyList<string> Issues, string? Note = null, IReadOnlyList<string>? Details = null, int Examined = 0);
 

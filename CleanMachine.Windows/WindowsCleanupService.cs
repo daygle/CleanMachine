@@ -128,11 +128,11 @@ public sealed class WindowsCleanupService
            || (!settings.DisabledCleanupCategories.Contains(category.Id, StringComparer.OrdinalIgnoreCase)
                && (category.EnabledByDefault || settings.AutoSelectAllCategories));
 
-    public IReadOnlyList<CleanupItem> Scan(IReadOnlySet<string>? excludedPaths = null)
+    public IReadOnlyList<CleanupItem> Scan(IReadOnlySet<string>? excludedPaths = null, CancellationToken token = default)
     {
         var items = new List<CleanupItem>(Catalog.Count);
         foreach (var category in Catalog)
-            items.Add(new CleanupItem(category, MeasureCategory(category, excludedPaths, preview: null, measureBytes: true)));
+            items.Add(new CleanupItem(category, MeasureCategory(category, excludedPaths, preview: null, measureBytes: true, token)));
         return items;
     }
 
@@ -144,7 +144,8 @@ public sealed class WindowsCleanupService
     public (IReadOnlyList<CleanupItem> Items, CleanupPreview Preview) ScanAndPreview(
         IEnumerable<CleanupCategory> previewCategories,
         IReadOnlySet<string>? excludedPaths = null,
-        int maxFileItems = 100)
+        int maxFileItems = 100,
+        CancellationToken token = default)
     {
         var previewed = previewCategories.Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var preview = new PreviewCollector(maxFileItems);
@@ -152,9 +153,23 @@ public sealed class WindowsCleanupService
         foreach (var category in Catalog)
         {
             var collector = previewed.Contains(category.Id) ? preview : null;
-            items.Add(new CleanupItem(category, MeasureCategory(category, excludedPaths, collector, measureBytes: true)));
+            items.Add(new CleanupItem(category, MeasureCategory(category, excludedPaths, collector, measureBytes: true, token)));
         }
         return (items, preview.Build());
+    }
+
+    /// <summary>Splits scan results into file bytes and history entries: a registry
+    /// category carries its entry count in <see cref="CleanupItem.Bytes"/>, which
+    /// must never be added to a size.</summary>
+    internal static (long Bytes, long RegistryEntries) Totals(IEnumerable<CleanupItem> items)
+    {
+        long bytes = 0, entries = 0;
+        foreach (var item in items)
+        {
+            if (item.Category.Kind == CleanupKind.RegistryValues) entries += item.Bytes;
+            else bytes += item.Bytes;
+        }
+        return (bytes, entries);
     }
 
     /// <summary>Returns the individual cleanable files for a file-based category,
@@ -165,7 +180,7 @@ public sealed class WindowsCleanupService
         if (category.Kind == CleanupKind.BrokenShortcuts)
             return BrokenShortcuts.Find(excludedPaths).Select(f => new CleanupFileDetail(f, GetLength(f))).ToList();
         if (category.Kind != CleanupKind.Files) return [];
-        return GetCleanableFiles(category, excludedPaths)
+        return CollectCleanableFiles(category, excludedPaths).Files
             .Select(f => new CleanupFileDetail(f, GetLength(f)))
             .ToList();
     }
@@ -228,7 +243,7 @@ public sealed class WindowsCleanupService
             }
             else
             {
-                (files, var incomplete) = CollectCleanableFiles(category, options.ExcludedPaths);
+                (files, var incomplete) = CollectCleanableFiles(category, options.ExcludedPaths, cancellationToken);
                 // The files found before the walk stopped are still cleaned below;
                 // the rest must be reported, not passed off as a complete clean.
                 if (incomplete is not null) issues.Add(new(category.Path!, incomplete));
@@ -247,7 +262,7 @@ public sealed class WindowsCleanupService
                     // Links are not re-checked here by path: SafeDeletion refuses a
                     // reparse point in any component atomically, by handle, which a
                     // path check made a moment earlier cannot do.
-                    if (NativeSafety.IsProtectedPath(file) || IsExcluded(file, options.ExcludedPaths)
+                    if (NativeSafety.IsProtectedPath(file) || NativeSafety.IsExcluded(file, options.ExcludedPaths)
                         || IsProtectedFile(file) || IsRecentlyModified(file))
                     {
                         issues.Add(new(file, "Safety check changed since discovery"));
@@ -277,15 +292,23 @@ public sealed class WindowsCleanupService
             try
             {
                 using var key = Registry.CurrentUser.OpenSubKey(category.Path!, writable: true);
-                if (key is null) { issues.Add(new(category.Path!, "Registry key not found")); continue; }
+                // A history list that is empty (or was never created) is already
+                // clean. Reporting it as an issue counted it as skipped, and any
+                // issue stops a schedule's shutdown/sleep action.
+                if (key is null) continue;
                 // Recurse sub-keys: many history MRUs (ComDlg32, RecentDocs) store
                 // their entries as values inside sub-keys, so clearing only the top
                 // level would leave the actual history behind. Sub-keys are kept;
                 // only their values are removed.
-                var cleared = DeleteValuesRecursive(key, cancellationToken);
-                if (cleared == 0) { issues.Add(new(category.Path!, "Nothing to clean")); continue; }
-                removed += cleared;
-                breakdown.Add(new CleanupCategoryResult(category.Name, cleared, 0));
+                var cleared = 0;
+                try { DeleteValuesRecursive(key, new WorkBudget(cancellationToken), 0, ref cleared); }
+                finally
+                {
+                    // Also when it stops partway: values already removed are gone,
+                    // so the report has to include them next to the failure.
+                    removed += cleared;
+                    if (cleared > 0) breakdown.Add(new CleanupCategoryResult(category.Name, cleared, 0));
+                }
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException)
             {
@@ -303,7 +326,11 @@ public sealed class WindowsCleanupService
                     // Measure before emptying: the report, Overview stats, and
                     // activity entry should credit the bytes actually freed
                     // instead of always showing 0 B recovered.
-                    var binBytes = GetRecycleBinSize();
+                    var bin = QueryRecycleBin();
+                    // The shell reports emptying an empty bin as an error, so an
+                    // already-empty bin is recognized here instead.
+                    if (bin is { ItemCount: 0 }) continue;
+                    var binBytes = bin?.TotalSize ?? 0;
                     EmptyRecycleBin();
                     CleanupJournal.Record(1, binBytes);
                     removed++;
@@ -338,7 +365,7 @@ public sealed class WindowsCleanupService
     {
         var preview = new PreviewCollector(maxFileItems);
         foreach (var category in categories)
-            MeasureCategory(category, excludedPaths, preview, measureBytes: false);
+            MeasureCategory(category, excludedPaths, preview, measureBytes: false, CancellationToken.None);
         return preview.Build();
     }
 
@@ -347,14 +374,15 @@ public sealed class WindowsCleanupService
     /// callers: a scan needs every file's length for its size total, while a preview
     /// on its own only stats the few rows it will show.</summary>
     private static long MeasureCategory(CleanupCategory category, IReadOnlySet<string>? excludedPaths,
-        PreviewCollector? preview, bool measureBytes)
+        PreviewCollector? preview, bool measureBytes, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         switch (category.Kind)
         {
             case CleanupKind.Files:
             {
                 long bytes = 0;
-                foreach (var file in GetCleanableFiles(category, excludedPaths))
+                foreach (var file in CollectCleanableFiles(category, excludedPaths, token).Files)
                 {
                     var length = measureBytes || preview is { WantsRow: true } ? GetLength(file) : 0;
                     bytes += length;
@@ -427,9 +455,6 @@ public sealed class WindowsCleanupService
         public CleanupPreview Build() => new(_shown, _total);
     }
 
-    private static IReadOnlyList<string> GetCleanableFiles(CleanupCategory category, IReadOnlySet<string>? excludedPaths)
-        => CollectCleanableFiles(category, excludedPaths).Files;
-
     /// <summary>The category's cleanable files, plus why the list is incomplete
     /// (null when it is not). The walk is fail-closed on its work budget and on
     /// I/O errors; both used to be swallowed into an empty list, so a large Temp
@@ -438,13 +463,13 @@ public sealed class WindowsCleanupService
     /// progress, and the reason is surfaced to the caller. A walk that reaches
     /// <see cref="MaxFiles"/> is reported the same way.</summary>
     internal static (IReadOnlyList<string> Files, string? Incomplete) CollectCleanableFiles(
-        CleanupCategory category, IReadOnlySet<string>? excludedPaths)
+        CleanupCategory category, IReadOnlySet<string>? excludedPaths, CancellationToken token = default)
     {
         var files = new List<string>();
         string? incomplete = null;
         try
         {
-            foreach (var file in EnumerateCleanableFiles(category.Path!, category.Pattern, category.Extensions, excludedPaths))
+            foreach (var file in EnumerateCleanableFiles(category.Path!, category.Pattern, category.Extensions, excludedPaths, token))
             {
                 if (files.Count == MaxFiles)
                 {
@@ -470,17 +495,17 @@ public sealed class WindowsCleanupService
         catch { return true; }
     }
 
-    private static IEnumerable<string> EnumerateCleanableFiles(string directory, string? pattern, string[]? extensions, IReadOnlySet<string>? exclusions)
+    private static IEnumerable<string> EnumerateCleanableFiles(string directory, string? pattern, string[]? extensions, IReadOnlySet<string>? exclusions, CancellationToken token)
     {
-        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory) || !IsTrustedRoot(directory) || NativeSafety.IsProtectedPath(directory) || NativeSafety.IsReparsePoint(directory) || IsExcluded(directory, exclusions)) return [];
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory) || !IsTrustedRoot(directory) || NativeSafety.IsProtectedPath(directory) || NativeSafety.IsReparsePoint(directory) || NativeSafety.IsExcluded(directory, exclusions)) return [];
         // Lazy: callers decide how many they need and how to treat a walk that
         // stops early (see CollectCleanableFiles). No per-file link check:
         // FileEnumeration already skips links and checks every folder it enters,
         // and the delete itself refuses links by handle - re-walking each file's
         // ancestors here cost a syscall per path component for every file.
-        return FileEnumeration.Files(directory)
+        return FileEnumeration.Files(directory, token)
             .Where(f => System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern ?? "*", Path.GetFileName(f), ignoreCase: true))
-            .Where(f => !IsExcluded(f, exclusions) && MatchesExtensions(f, extensions) && !IsProtectedFile(f) && !IsRecentlyModified(f));
+            .Where(f => !NativeSafety.IsExcluded(f, exclusions) && MatchesExtensions(f, extensions) && !IsProtectedFile(f) && !IsRecentlyModified(f));
     }
 
     // The Quick Access pinned-links list is stored as one of the AutomaticDestinations
@@ -494,8 +519,15 @@ public sealed class WindowsCleanupService
         "desktop.ini"
     ];
 
+    // Registry Care falls back to a folder under Temp when it cannot write a restore
+    // point anywhere better (see RegistryCareService.BackupDirectories). The Temp
+    // category covers that folder, so without this the default clean deleted the
+    // user's only undo for a registry clean two hours after it was made.
+    private static readonly string TempAppFolder = Path.Combine(TrustedTemp.Root, AppDataPaths.FolderName);
+
     internal static bool IsProtectedFile(string path)
-        => ProtectedFileNames.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase);
+        => ProtectedFileNames.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
+           || NativeSafety.IsWithin(path, TempAppFolder);
 
     private static bool MatchesExtensions(string path, string[]? extensions)
         => extensions is null || extensions.Length == 0
@@ -506,8 +538,6 @@ public sealed class WindowsCleanupService
         try { return TrustedCleanupRoots.Any(root => NativeSafety.IsWithin(directory, root)); }
         catch { return false; }
     }
-
-    private static bool IsExcluded(string path, IReadOnlySet<string>? exclusions) => exclusions?.Any(root => NativeSafety.IsWithin(path, root)) == true;
 
     private static long CountRegistryValues(string keyPath)
     {
@@ -537,13 +567,12 @@ public sealed class WindowsCleanupService
     }
 
     /// <summary>Deletes every value in a key and, recursively, in its sub-keys,
-    /// leaving the key structure intact. Returns how many values were removed.</summary>
-    private static int DeleteValuesRecursive(RegistryKey key, CancellationToken cancellationToken, WorkBudget? budget = null, int depth = 0)
+    /// leaving the key structure intact. <paramref name="removed"/> is counted up as
+    /// it goes, so it is right even when the pass throws partway.</summary>
+    private static void DeleteValuesRecursive(RegistryKey key, WorkBudget budget, int depth, ref int removed)
     {
-        budget ??= new WorkBudget(cancellationToken);
         budget.Check(depth);
         if (key.ValueCount > 100000 || key.SubKeyCount > 10000) throw new IOException("Registry key exceeds work limits.");
-        var removed = 0;
         foreach (var name in key.GetValueNames())
         {
             budget.Check(depth);
@@ -553,28 +582,30 @@ public sealed class WindowsCleanupService
         }
         foreach (var subName in key.GetSubKeyNames())
         {
-            cancellationToken.ThrowIfCancellationRequested();
             try
             {
                 using var child = key.OpenSubKey(subName, writable: true);
-                if (child is not null) removed += DeleteValuesRecursive(child, cancellationToken, budget, depth + 1);
+                if (child is not null) DeleteValuesRecursive(child, budget, depth + 1, ref removed);
             }
             catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException)
             {
                 /* skip sub-keys we cannot open for writing */
             }
         }
-        return removed;
     }
 
     private static long GetLength(string path) { try { return new FileInfo(path).Length; } catch { return 0; } }
 
-    /// <summary>Gets the total size currently held in all Recycle Bins. The shell API
-    /// understands the per-drive $Recycle.Bin layout and avoids treating the hidden
-    /// metadata files as ordinary cleanup files.</summary>
     internal static long GetRecycleBinSize()
+        => QueryRecycleBin() is { ItemCount: > 0 } bin ? Math.Max(0, bin.TotalSize) : 0;
+
+    /// <summary>The total size and item count of all Recycle Bins, or null when
+    /// Windows cannot say. The shell API understands the per-drive $Recycle.Bin
+    /// layout and avoids treating the hidden metadata files as ordinary cleanup
+    /// files.</summary>
+    private static (long TotalSize, long ItemCount)? QueryRecycleBin()
     {
-        if (!OperatingSystem.IsWindows()) return 0;
+        if (!OperatingSystem.IsWindows()) return null;
         long totalSize, itemCount;
         int result;
         // shellapi.h packs its structs to 1 byte on 32-bit Windows, so SHQUERYRBINFO
@@ -592,9 +623,7 @@ public sealed class WindowsCleanupService
             result = SHQueryRecycleBin(null, ref info);
             (totalSize, itemCount) = (info.TotalSize, info.ItemCount);
         }
-        return result == 0 && itemCount > 0 && totalSize > 0
-            ? totalSize
-            : 0;
+        return result == 0 ? (totalSize, itemCount) : null;
     }
 
     private static void EmptyRecycleBin()

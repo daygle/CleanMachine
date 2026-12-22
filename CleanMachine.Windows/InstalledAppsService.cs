@@ -176,7 +176,7 @@ public sealed class InstalledAppsService
 
     /// <summary>Extracts the readable publisher name from X.500 distinguished name strings
     /// like "CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US".</summary>
-    private static string CleanPublisher(string raw)
+    internal static string CleanPublisher(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return "";
 
@@ -195,15 +195,31 @@ public sealed class InstalledAppsService
         return publisher;
     }
 
+    /// <summary>The value of one field ("O=") of a distinguished name. A value that
+    /// contains a comma is quoted (O="Foo, Inc."), so only commas outside quotes
+    /// separate fields, and a field only matches at the start of its part.</summary>
     private static string? ExtractDnField(string dn, string field)
     {
-        var idx = dn.IndexOf(field, StringComparison.OrdinalIgnoreCase);
-        if (idx < 0) return null;
-        var start = idx + field.Length;
-        // Find the next comma or end of string
-        var end = dn.IndexOf(',', start);
-        if (end < 0) end = dn.Length;
-        return dn[start..end].Trim();
+        var start = 0;
+        var quoted = false;
+        for (var i = 0; i <= dn.Length; i++)
+        {
+            if (i < dn.Length)
+            {
+                if (dn[i] == '"') quoted = !quoted;
+                if (dn[i] != ',' || quoted) continue;
+            }
+            var part = dn[start..i].Trim();
+            if (part.StartsWith(field, StringComparison.OrdinalIgnoreCase))
+            {
+                var value = part[field.Length..].Trim();
+                return value.Length >= 2 && value[0] == '"' && value[^1] == '"'
+                    ? value[1..^1].Replace("\"\"", "\"").Trim() // a doubled quote stands for one
+                    : value;
+            }
+            start = i + 1;
+        }
+        return null;
     }
 
     private static string FormatInstallDate(string? raw)

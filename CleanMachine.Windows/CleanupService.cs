@@ -249,6 +249,8 @@ public sealed class CleanupService
 
     // Current-user sound event entries whose referenced sound file has been removed.
     // A dead reference is harmless to delete and only silences a missing sound.
+    // Each event keeps the sound in use as the default (unnamed) value of its
+    // ".Current" sub-key; the event key itself holds no path.
     private static void ScanSoundAppEvents(ICollection<RegistryFinding> findings)
     {
         using var root = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default);
@@ -262,12 +264,12 @@ public sealed class CleanupService
             foreach (var eventName in appKey.GetSubKeyNames())
             {
                 ScanBudget.Value?.Check();
-                using var eventKey = appKey.OpenSubKey(eventName);
-                var wav = eventKey?.GetValue(".Default") as string;
+                using var currentKey = appKey.OpenSubKey(eventName + @"\.Current");
+                var wav = currentKey?.GetValue("") as string;
                 if (string.IsNullOrWhiteSpace(wav) || wav.Contains('%') || !Path.IsPathFullyQualified(wav)) continue;
                 if (IsMissingFile(wav))
-                    findings.Add(new RegistryFinding("HKCU", $@"AppEvents\Schemes\Apps\{appName}\{eventName}",
-                        "Sound event references a missing file", true, 70, "Sound AppEvents", ".Default"));
+                    findings.Add(new RegistryFinding("HKCU", $@"AppEvents\Schemes\Apps\{appName}\{eventName}\.Current",
+                        "Sound event references a missing file", true, 70, "Sound AppEvents", ""));
             }
         }
     }

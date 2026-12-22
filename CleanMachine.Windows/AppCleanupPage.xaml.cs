@@ -408,9 +408,12 @@ public sealed partial class AppCleanupPage : Page
         }
     }
 
+    // Bumped whenever the detail card changes, so a slow file listing for a view
+    // the user has left can tell that its result is stale.
+    private int _detailGeneration;
+
     /// <summary>Item-level detail: a location banner plus the files of the item
     /// drilled into. The back button returns to the app-level view.</summary>
-    private int _detailGeneration;
     private async Task ShowItemDetailAsync(AppScan scan, int itemIndex)
     {
         var item = scan.Items.ElementAtOrDefault(itemIndex);
@@ -487,6 +490,7 @@ public sealed partial class AppCleanupPage : Page
         }
         catch (Exception ex)
         {
+            if (generation != _detailGeneration) return;
             DetailPanel.Children.Add(new TextBlock
             {
                 Text = $"Unable to list files: {ex.Message}",
@@ -496,8 +500,6 @@ public sealed partial class AppCleanupPage : Page
         }
     }
 
-    /// <summary>Updates the summary chips (to-clean size, file count, item count).
-    /// A null value collapses that chip back to its empty dash.</summary>
     private void SetChipLabels(string size, string files, string items)
     {
         ChipSizeLabel.Text = size;
@@ -505,6 +507,8 @@ public sealed partial class AppCleanupPage : Page
         ChipItemsLabel.Text = items;
     }
 
+    /// <summary>Updates the summary chips (to-clean size, file count, item count).
+    /// A null value collapses that chip back to its empty dash.</summary>
     private void SetChips(string? bytes, string? files, string? items)
     {
         ChipSizeValue.Text = bytes ?? "-";
@@ -628,38 +632,28 @@ public sealed partial class AppCleanupPage : Page
         CleanupReport report)
     {
         await new CleanupStatsStore().RecordAsync(report.Result.ItemsRemoved, report.Result.BytesRecovered);
-        try
-        {
-            var cleanedPaths = report.CleanedPaths
-                ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var details = selected
-                .Select(selection =>
-                {
-                    var scan = beforeScan.FirstOrDefault(s => s.Id == selection.AppId);
-                    var item = scan?.Items.ElementAtOrDefault(selection.ItemIndex);
-                    return (Scan: scan, Item: item);
-                })
-                .Where(result => result.Scan is not null
-                    && result.Item is not null
-                    && cleanedPaths.Any(path => IsSameOrWithin(path, result.Item.FullPath)))
-                .Select(result =>
-                    $"{result.Scan!.Name} - {result.Item!.Description} - " +
-                    $"{result.Item.FileCount:N0} file(s), {WindowsCleanupPage.FormatBytes(result.Item.Bytes)}")
-                .ToList();
+        var cleanedPaths = report.CleanedPaths
+            ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var details = selected
+            .Select(selection =>
+            {
+                var scan = beforeScan.FirstOrDefault(s => s.Id == selection.AppId);
+                var item = scan?.Items.ElementAtOrDefault(selection.ItemIndex);
+                return (Scan: scan, Item: item);
+            })
+            .Where(result => result.Scan is not null
+                && result.Item is not null
+                && cleanedPaths.Any(path => IsSameOrWithin(path, result.Item.FullPath)))
+            .Select(result =>
+                $"{result.Scan!.Name} - {result.Item!.Description} - " +
+                $"{result.Item.FileCount:N0} file(s), {WindowsCleanupPage.FormatBytes(result.Item.Bytes)}")
+            .ToList();
 
-            await new ActivityStore().AddAsync(new ActivityEntry(
-                DateTimeOffset.UtcNow,
-                "Application Cleanup",
-                $"Manual clean - removed {report.Result.ItemsRemoved:N0} item(s), " +
-                $"{WindowsCleanupPage.FormatBytes(report.Result.BytesRecovered)} recovered, " +
-                $"{report.Skipped.Count:N0} skipped.",
-                details.Count > 0 ? details : null));
-        }
-        catch
-        {
-            // Activity history is diagnostic; a completed application cleanup must
-            // not be reported as failed if the history file cannot be written.
-        }
+        await ActivityStore.TryAddAsync("Application Cleanup",
+            $"Manual clean - removed {report.Result.ItemsRemoved:N0} item(s), " +
+            $"{WindowsCleanupPage.FormatBytes(report.Result.BytesRecovered)} recovered, " +
+            $"{report.Skipped.Count:N0} skipped.",
+            details.Count > 0 ? details : null);
     }
 
     private async void Clean_Click(object sender, RoutedEventArgs e)

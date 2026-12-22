@@ -203,10 +203,13 @@ public sealed class AppSettings
     /// splitting on '\n' alone turned every list the user typed into ONE path
     /// ("C:\a\rC:\b") that matched nothing - the exclusions were saved, shown
     /// back, and silently never applied. Both separators are accepted so text
-    /// pasted in either form works too.</summary>
+    /// pasted in either form works too. Explorer's "Copy as path" wraps the path in
+    /// quotes, which are not part of it and would keep it from ever matching.</summary>
     public static HashSet<string> ParseExcludedPaths(string text)
         => text
-            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => line.Trim().Trim('"').Trim())
+            .Where(line => line.Length > 0)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     public BrowserMonitorSetting? FindBrowserMonitor(string browser) =>

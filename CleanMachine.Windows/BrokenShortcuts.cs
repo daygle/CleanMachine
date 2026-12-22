@@ -46,7 +46,7 @@ internal static class BrokenShortcuts
 
             foreach (var shortcut in shortcuts)
             {
-                if (excludedPaths?.Any(excluded => NativeSafety.IsWithin(shortcut, excluded)) == true) continue;
+                if (NativeSafety.IsExcluded(shortcut, excludedPaths)) continue;
                 if (NativeSafety.IsReparsePoint(shortcut)) continue;
                 if (IsBrokenTarget(ReadTarget(shortcut), PathExists, IsLocalFixedDrive))
                     found.Add(shortcut);

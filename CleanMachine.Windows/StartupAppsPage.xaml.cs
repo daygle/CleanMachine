@@ -7,7 +7,7 @@ namespace CleanMachine.Windows;
 public sealed partial class StartupAppsPage : Page
 {
     private readonly StartupAppsService _service = new();
-    private IReadOnlyList<StartupEntry> _entries = [];
+    private List<StartupEntry> _entries = [];
 
     public StartupAppsPage()
     {
@@ -25,7 +25,7 @@ public sealed partial class StartupAppsPage : Page
 
         try
         {
-            _entries = await Task.Run(() => _service.Scan());
+            _entries = (await Task.Run(() => _service.Scan())).ToList();
             RenderEntries();
         }
         catch (Exception)
@@ -272,16 +272,20 @@ public sealed partial class StartupAppsPage : Page
             toggle.IsOn = !newEnabled;
             toggle.Toggled += OnToggle;
         }
-        try
+        else
         {
-            await new ActivityStore().AddAsync(new ActivityEntry(
-                DateTimeOffset.UtcNow,
-                "Startup Application",
-                success
-                    ? $"{(newEnabled ? "Enabled" : "Disabled")} {entry.Name}."
-                    : $"Could not {(newEnabled ? "enable" : "disable")} {entry.Name}: {error ?? "unknown error"}"));
+            // Keep the list in step: re-sorting renders from it, and used to show
+            // the state from before the change.
+            var updated = entry with { Enabled = newEnabled };
+            var index = _entries.IndexOf(entry);
+            if (index >= 0) _entries[index] = updated;
+            toggle.Tag = updated;
+            EnabledCount.Text = $"{_entries.Count(x => x.Enabled)} enabled";
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* logging is best-effort */ }
+        await ActivityStore.TryAddAsync("Startup Application",
+            success
+                ? $"{(newEnabled ? "Enabled" : "Disabled")} {entry.Name}."
+                : $"Could not {(newEnabled ? "enable" : "disable")} {entry.Name}: {error ?? "unknown error"}");
         if (!success)
         {
             // Say why on the page, as Remove does: a toggle that just flips back
@@ -310,16 +314,15 @@ public sealed partial class StartupAppsPage : Page
         };
         if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
 
-        var success = false;
-        string? error = null;
-        try { success = _service.Remove(entry, out error); }
-        catch (Exception ex) { error = ex.Message; }
+        var (success, error) = await Task.Run(() =>
+        {
+            var ok = _service.Remove(entry, out var reason);
+            return (ok, reason);
+        });
         if (!success)
         {
-            await new ActivityStore().AddAsync(new ActivityEntry(
-                DateTimeOffset.UtcNow,
-                "Startup Application",
-                $"Could not remove {entry.Name} from startup: {error ?? "unknown error"}."));
+            await ActivityStore.TryAddAsync("Startup Application",
+                $"Could not remove {entry.Name} from startup: {error ?? "unknown error"}.");
             var failure = new ContentDialog
             {
                 Title = "Could not remove entry",
@@ -331,27 +334,9 @@ public sealed partial class StartupAppsPage : Page
             return;
         }
 
-        await new ActivityStore().AddAsync(new ActivityEntry(
-            DateTimeOffset.UtcNow,
-            "Startup Application",
-            $"Removed {entry.Name} from startup."));
+        await ActivityStore.TryAddAsync("Startup Application", $"Removed {entry.Name} from startup.");
 
         // Re-scan to refresh the list
-        ScanButton.IsEnabled = false;
-        try
-        {
-            _entries = await Task.Run(() => _service.Scan());
-            RenderEntries();
-        }
-        catch (Exception)
-        {
-            // async void handler: a scan failure must surface here, not crash the app.
-            ListLabel.Text = "SCAN FAILED";
-            EmptyState.Visibility = Visibility.Visible;
-        }
-        finally
-        {
-            ScanButton.IsEnabled = true;
-        }
+        Scan_Click(this, new RoutedEventArgs());
     }
 }

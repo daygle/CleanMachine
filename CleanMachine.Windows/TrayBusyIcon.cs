@@ -66,8 +66,8 @@ internal static class TrayBusyIcon
         public int bmWidth;
         public int bmHeight;
         public int bmWidthBytes;
-        public int bmPlanes;
-        public int bmBitsPixel;
+        public ushort bmPlanes;
+        public ushort bmBitsPixel;
         public IntPtr bmBits;
     }
 

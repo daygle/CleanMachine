@@ -11,7 +11,7 @@
          -p:Platform. CI and the release workflow always do, which is why this stayed
          hidden. Default to x64 - the architecture this app ships and runs as. An
          explicit -p:Platform from the command line is a global property and still wins,
-         so the x86/ARM64 release matrix is unaffected. -->
+         so the x64/ARM64 bundle is unaffected. -->
     <Platform Condition="'$(Platform)' == '' or '$(Platform)' == 'AnyCPU'">x64</Platform>
     <RuntimeIdentifiers>win-x86;win-x64;win-arm64</RuntimeIdentifiers>
     <PublishProfile>win-$(Platform).pubxml</PublishProfile>
