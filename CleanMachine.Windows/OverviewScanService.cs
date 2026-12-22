@@ -94,12 +94,15 @@ public sealed class OverviewScanService
         {
             var scans = await new BrowserCleanupService().DetectAndScanAsync();
             var installed = scans.Where(s => s.Installed).ToList();
-            var items = installed.SelectMany(s => s.Items).Where(i => i.Bytes > 0).ToList();
+            // Cookies, history and saved passwords are the user's data, not space
+            // waiting to be freed: only the items a safe clean covers are counted.
+            var perBrowser = installed.Select(s => s.Items.Where(i => i.Bytes > 0 && !i.Destructive).ToList()).ToList();
+            var items = perBrowser.SelectMany(i => i).ToList();
             if (items.Count == 0)
                 return new AreaSummary(installed.Count == 0 ? "No supported browsers detected" : "Clean");
             return new AreaSummary(
                 $"{AppNotifications.FormatBytes(items.Sum(i => i.Bytes))} could be freed - " +
-                $"{items.Select(i => i.Id).Distinct().Count()} item(s) across {installed.Count(s => s.Items.Any(i => i.Bytes > 0))} browser(s)");
+                $"{items.Select(i => i.Id).Distinct().Count()} item(s) across {perBrowser.Count(i => i.Count > 0)} browser(s)");
         }
         catch { return new AreaSummary("Scan failed"); }
     }
@@ -120,9 +123,7 @@ public sealed class OverviewScanService
                 .Select(c => c.Id)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var mine = items.Where(i => enabledIds.Contains(i.Category.Id)).ToList();
-            var bytes = mine.Where(i => i.Category.Kind != CleanupKind.RegistryValues).Sum(i => i.Bytes);
-            // For registry-kind categories the service stores the entry count in Bytes.
-            var entries = mine.Where(i => i.Category.Kind == CleanupKind.RegistryValues).Sum(i => i.Bytes);
+            var (bytes, entries) = WindowsCleanupService.Totals(mine);
             var categoriesWithData = mine.Count(i => i.Bytes > 0);
 
             if (bytes == 0 && entries == 0) return new AreaSummary("Clean");

@@ -51,6 +51,16 @@ public sealed class ActivityStore
         }
         finally { AddGate.Release(); }
     }
+
+    /// <summary>Logs an entry without ever failing the caller. Activity history is
+    /// diagnostic: an action that already happened must not be shown as failed
+    /// because the history file could not be written.</summary>
+    internal static async Task TryAddAsync(string title, string message, IReadOnlyList<string>? details = null)
+    {
+        try { await new ActivityStore().AddAsync(new ActivityEntry(DateTimeOffset.UtcNow, title, message, details)); }
+        catch { /* best-effort by design */ }
+    }
+
     public async Task ClearAsync(CancellationToken token = default)
     {
         await AddGate.WaitAsync(token);

@@ -317,12 +317,11 @@ public sealed partial class InstalledAppsPage : Page
     {
         if (sender is not Button btn || btn.Tag is not InstalledApp app) return;
         var started = await Task.Run(() => _service.LaunchModify(app));
-        await new ActivityStore().AddAsync(new ActivityEntry(
-            DateTimeOffset.UtcNow,
-            "Application Modify",
-            started
-                ? $"Modify installer started for {app.Name}."
-                : $"Could not start the modify installer for {app.Name}."));
+        var outcome = started
+            ? $"Modify installer started for {app.Name}."
+            : $"Could not start the modify installer for {app.Name}.";
+        FooterText.Text = outcome;
+        await ActivityStore.TryAddAsync("Application Modify", outcome);
     }
 
     private async void OnUninstall(object sender, RoutedEventArgs e)
@@ -342,14 +341,21 @@ public sealed partial class InstalledAppsPage : Page
         if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
 
         var started = await _service.LaunchUninstallAsync(app);
-        await new ActivityStore().AddAsync(new ActivityEntry(
-            DateTimeOffset.UtcNow,
-            "Application Uninstall",
-            started
-                ? app.Kind == AppEntryKind.Store
-                    ? $"Uninstalled {app.Name}."
-                    : $"Uninstall started for {app.Name}; completion is handled by the vendor's installer."
-                : $"Could not start the uninstall for {app.Name}."));
+        var removed = started && app.Kind == AppEntryKind.Store;
+        var outcome = removed
+            ? $"Uninstalled {app.Name}."
+            : started
+                ? $"Uninstall started for {app.Name}; completion is handled by the vendor's installer."
+                : $"Could not {(app.Kind == AppEntryKind.Store ? "uninstall" : "start the uninstall for")} {app.Name}.";
+        if (removed)
+        {
+            // A Store package is gone by the time the call returns; a vendor's
+            // uninstaller is still running, so its entry stays until the next scan.
+            _allApps = _allApps.Where(a => !ReferenceEquals(a, app)).ToList();
+            RenderList();
+        }
+        FooterText.Text = outcome;
+        await ActivityStore.TryAddAsync("Application Uninstall", outcome);
     }
 
     private static SolidColorBrush ParseColor(string hex)

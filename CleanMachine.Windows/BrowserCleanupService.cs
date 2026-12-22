@@ -132,9 +132,6 @@ public sealed class BrowserCleanupService
         return GetRunningBrowsers(names);
     }
 
-    private static bool IsExcluded(string path, IReadOnlySet<string>? exclusions)
-        => exclusions?.Any(root => NativeSafety.IsWithin(path, root)) == true;
-
     // ---- Item-based detection, scanning, and cleaning --------------------------
 
     /// <summary>Detects every catalog browser and, for installed ones, sizes each
@@ -158,10 +155,20 @@ public sealed class BrowserCleanupService
             var files = 0;
             if (installed && !BrowserCatalog.IsPreferenceEdit(definition.Id))
             {
-                foreach (var file in ResolvePaths(browser, definition.Id, profiles, userData)
-                             .SelectMany(path => FileEnumeration.Files(path, token)))
+                foreach (var path in ResolvePaths(browser, definition.Id, profiles, userData))
                 {
-                    try { bytes += new FileInfo(file).Length; files++; }
+                    // One folder past the walker's work limit must not fail the scan
+                    // of every browser. What was counted so far is kept, so the item
+                    // is still offered; the clean itself reports the shortfall.
+                    try
+                    {
+                        foreach (var file in FileEnumeration.Files(path, token))
+                        {
+                            try { bytes += new FileInfo(file).Length; files++; }
+                            catch (IOException) { }
+                            catch (UnauthorizedAccessException) { }
+                        }
+                    }
                     catch (IOException) { }
                     catch (UnauthorizedAccessException) { }
                 }
@@ -309,13 +316,18 @@ public sealed class BrowserCleanupService
         var files = new List<CleanupFileDetail>();
         foreach (var path in ResolvePaths(browser, itemId, profiles, userData))
         {
-            foreach (var file in FileEnumeration.Files(path))
+            try
             {
-                try { files.Add(new CleanupFileDetail(file, new FileInfo(file).Length)); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-                if (files.Count >= max) return files; // cap the UI drill-down; the scan carries the true total
+                foreach (var file in FileEnumeration.Files(path))
+                {
+                    try { files.Add(new CleanupFileDetail(file, new FileInfo(file).Length)); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    if (files.Count >= max) return files; // cap the UI drill-down; the scan carries the true total
+                }
             }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
         return files;
     }
@@ -327,7 +339,7 @@ public sealed class BrowserCleanupService
         var removed = 0;
         long bytes = 0;
         var skipped = new List<CleanupIssue>();
-        if (IsExcluded(path, excludedPaths)) return (0, 0, skipped);
+        if (NativeSafety.IsExcluded(path, excludedPaths)) return (0, 0, skipped);
         try
         {
             // Refuse to delete through a junction/symlink. The recursive walker below
@@ -363,7 +375,7 @@ public sealed class BrowserCleanupService
                 token.ThrowIfCancellationRequested();
                 try
                 {
-                    if (IsExcluded(file, excludedPaths)) continue;
+                    if (NativeSafety.IsExcluded(file, excludedPaths)) continue;
                     // No per-file link check: the walker skips links and checks
                     // every folder it enters, and SafeDeletion refuses a link by
                     // handle. Re-walking each file's ancestors cost a syscall per
@@ -403,12 +415,12 @@ public sealed class BrowserCleanupService
             foreach (var directory in FileEnumeration.Directories(root, token).OrderByDescending(d => d.Length))
             {
                 token.ThrowIfCancellationRequested();
-                if (IsExcluded(directory, excludedPaths) || NativeSafety.IsReparsePoint(directory)) continue;
+                if (NativeSafety.IsExcluded(directory, excludedPaths) || NativeSafety.IsReparsePoint(directory)) continue;
                 try { if (!Directory.EnumerateFileSystemEntries(directory).Any()) SafeDeletion.DeleteEmptyDirectory(directory, root); }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
-            if (!IsExcluded(root, excludedPaths) && !NativeSafety.IsReparsePoint(root)
+            if (!NativeSafety.IsExcluded(root, excludedPaths) && !NativeSafety.IsReparsePoint(root)
                 && !Directory.EnumerateFileSystemEntries(root).Any()) SafeDeletion.DeleteEmptyDirectory(root, root);
         }
         catch (IOException) { }
@@ -425,13 +437,13 @@ public sealed class BrowserCleanupService
             if (browser.Family == BrowserFamily.Chromium)
             {
                 var preferences = Path.Combine(profile, "Preferences");
-                if (File.Exists(preferences) && !IsExcluded(preferences, excludedPaths) && !NativeSafety.IsReparsePoint(preferences))
+                if (File.Exists(preferences) && !NativeSafety.IsExcluded(preferences, excludedPaths) && !NativeSafety.IsReparsePoint(preferences))
                     changed |= TryRemoveJsonKeys(preferences, "download", ["default_directory", "directory_upgrade"], skipped);
             }
             else if (browser.Family == BrowserFamily.Firefox)
             {
                 var prefs = Path.Combine(profile, "prefs.js");
-                if (File.Exists(prefs) && !IsExcluded(prefs, excludedPaths) && !NativeSafety.IsReparsePoint(prefs))
+                if (File.Exists(prefs) && !NativeSafety.IsExcluded(prefs, excludedPaths) && !NativeSafety.IsReparsePoint(prefs))
                     changed |= TryRemovePrefsJsLines(prefs, skipped);
             }
         }

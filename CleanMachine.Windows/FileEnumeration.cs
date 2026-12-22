@@ -1,8 +1,12 @@
+using System.IO.Enumeration;
+
 namespace CleanMachine.Windows;
 
 /// <summary>Lazy, cancellation-aware bounded walkers. No reparse roots or nested
-/// links are followed. Inaccessible folders are skipped; excessive breadth,
-/// depth or elapsed work is an explicit failure rather than an understated total.</summary>
+/// links are followed. Inaccessible and vanished folders are skipped; excessive
+/// breadth, depth or elapsed work is an explicit failure rather than an
+/// understated total. Only the walk's own time counts towards the limit, not what
+/// the consumer does with each entry.</summary>
 internal static class FileEnumeration
 {
     private static readonly EnumerationOptions Options = new()
@@ -30,21 +34,35 @@ internal static class FileEnumeration
         {
             budget.Check(folder.Depth);
             if (NativeSafety.IsReparsePoint(folder.Path)) continue;
-            foreach (var entry in Directory.EnumerateFileSystemEntries(folder.Path, "*", Options))
+            using var entries = OpenFolder(folder.Path);
+            while (entries is not null && entries.MoveNext())
             {
                 budget.Check(folder.Depth);
-                FileAttributes attributes;
-                try { attributes = File.GetAttributes(entry); }
-                catch (IOException) { continue; }
-                catch (UnauthorizedAccessException) { continue; }
-                if (attributes.HasFlag(FileAttributes.ReparsePoint)) continue;
-                if (attributes.HasFlag(FileAttributes.Directory))
-                {
-                    pending.Push((entry, folder.Depth + 1));
-                    if (directories) yield return entry;
-                }
-                else if (!directories) yield return entry;
+                var (entry, isDirectory) = entries.Current;
+                if (isDirectory) pending.Push((entry, folder.Depth + 1));
+                if (isDirectory != directories) continue;
+                // Deleting files can take far longer than finding them. With the
+                // clock left running, a long clean hit the scan's time limit and
+                // stopped partway.
+                budget.Pause();
+                yield return entry;
+                budget.Resume();
             }
         }
+    }
+
+    /// <summary>Opens one folder's listing, or null when it disappeared after its
+    /// parent was listed (caches are rewritten while they are being scanned). The
+    /// folder flag comes from the listing itself, so no entry needs a second
+    /// attribute query.</summary>
+    private static IEnumerator<(string Path, bool IsDirectory)>? OpenFolder(string folder)
+    {
+        try
+        {
+            return new FileSystemEnumerable<(string, bool)>(folder,
+                (ref FileSystemEntry entry) => (entry.ToSpecifiedFullPath(), entry.IsDirectory),
+                Options).GetEnumerator();
+        }
+        catch (DirectoryNotFoundException) { return null; }
     }
 }

@@ -30,7 +30,7 @@ public sealed class TrayIcon : IDisposable
     private const uint NIF_MESSAGE = 0x00000001;
     private const uint NIF_ICON = 0x00000002;
     private const uint NIF_TIP = 0x00000004;
-    private const int WM_TRAYICON = 0x0400; // WM_USER + 100
+    private const int WM_TRAYICON = 0x0400; // WM_USER
     private const int WM_LBUTTONUP = 0x0202;
     private const int WM_RBUTTONUP = 0x0205;
     private const uint WM_NULL = 0x0000;

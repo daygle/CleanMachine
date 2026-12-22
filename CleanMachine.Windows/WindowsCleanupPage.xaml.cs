@@ -18,6 +18,9 @@ public sealed partial class WindowsCleanupPage : Page
     private CancellationTokenSource? _cancel;
     private CleanupPreview? _lastPreview;
     private IReadOnlyList<CleanupItem> _lastScan = [];
+    // Bumped whenever the report card changes, so a slow file listing for a view
+    // the user has left can tell that its result is stale.
+    private int _reportGeneration;
 
     public WindowsCleanupPage()
     {
@@ -188,8 +191,10 @@ public sealed partial class WindowsCleanupPage : Page
 
         AnalyzeButton.IsEnabled = false;
         CleanButton.IsEnabled = false;
+        CancelButton.IsEnabled = true;
         Progress.Visibility = Visibility.Visible;
         Progress.IsIndeterminate = true;
+        ++_reportGeneration;
         ReportPanel.Children.Clear();
         DetailBackButton.Visibility = Visibility.Collapsed;
         DetailGroupBadge.Visibility = Visibility.Collapsed;
@@ -199,29 +204,17 @@ public sealed partial class WindowsCleanupPage : Page
         try
         {
             // Measure every category and build the enabled categories' preview in
-            // one walk, off the UI thread; the task already honours the cancel token,
-            // so no WaitAsync wrapper is needed. These used to run as two passes over
-            // the same folders (Scan followed by BuildPreview).
+            // one walk, off the UI thread. These used to run as two passes over the
+            // same folders (Scan followed by BuildPreview).
+            var token = _cancel.Token;
             var (items, preview) = await Task.Run(
-                () => _service.ScanAndPreview(enabled, _settings.ExcludedPaths), _cancel.Token);
-
-            var enabledItems = items
-                .Where(i => enabled.Any(c => c.Id == i.Category.Id))
-                // Action categories (DNS flush, clipboard history) have no measurable
-                // file set; keep them visible even though their scan size is zero.
-                .Where(i => i.Bytes > 0 || i.Category.Kind.IsAction())
-                .OrderByDescending(i => i.Bytes)
-                .ToArray();
-            var totalBytes = enabledItems.Sum(i => i.Bytes);
-            var registryEntries = enabledItems
-                .Where(i => i.Category.Kind == CleanupKind.RegistryValues)
-                .Sum(i => i.Bytes);
+                () => _service.ScanAndPreview(enabled, _settings.ExcludedPaths, token: token), token);
 
             _lastPreview = preview;
             _lastScan = items;
             BuildCategoryList();
 
-            RenderSummary(enabledItems, totalBytes, registryEntries);
+            RenderSummary();
         }
         catch (OperationCanceledException) { DetailHeadline.Text = "Scan cancelled"; DetailSubHeadline.Text = "No cleanup was performed."; StatusText.Text = "Scan cancelled."; }
         catch (Exception ex) { DetailHeadline.Text = "Scan failed"; DetailSubHeadline.Text = "No cleanup was performed."; StatusText.Text = ex.Message; }
@@ -229,6 +222,7 @@ public sealed partial class WindowsCleanupPage : Page
         {
             AnalyzeButton.IsEnabled = true;
             CleanButton.IsEnabled = true;
+            CancelButton.IsEnabled = false;
             Progress.Visibility = Visibility.Collapsed;
             _cancel?.Dispose();
             _cancel = null;
@@ -360,6 +354,7 @@ public sealed partial class WindowsCleanupPage : Page
 
     private async void OnReportRowClicked(CleanupCategory category)
     {
+        var generation = ++_reportGeneration;
         ReportPanel.Children.Clear();
         DetailBackButton.Visibility = Visibility.Visible;
         DetailGroupBadge.Visibility = Visibility.Visible;
@@ -373,6 +368,7 @@ public sealed partial class WindowsCleanupPage : Page
         try
         {
             var files = await Task.Run(() => _service.ScanFiles(category, _settings.ExcludedPaths));
+            if (generation != _reportGeneration) return;
 
             SetChips(FormatBytes(files.Sum(f => f.Bytes)), files.Count.ToString("N0"), "1");
             StatusText.Text = $"{files.Count:N0} file(s), {FormatBytes(files.Sum(f => f.Bytes))}";
@@ -406,49 +402,47 @@ public sealed partial class WindowsCleanupPage : Page
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"Unable to list files: {ex.Message}";
+            if (generation == _reportGeneration) StatusText.Text = $"Unable to list files: {ex.Message}";
         }
         finally
         {
-            Progress.Visibility = Visibility.Collapsed;
+            // A newer view owns the progress bar once it has replaced this one.
+            if (generation == _reportGeneration) Progress.Visibility = Visibility.Collapsed;
         }
     }
 
-    private void RestoreSummary()
+    /// <summary>Fills the right card with the latest scan's summary - header, chips,
+    /// and one clickable row per enabled category that has data.</summary>
+    private void RenderSummary()
     {
-        if (_lastScan.Count == 0) return;
+        ++_reportGeneration;
         var enabled = EnabledCategories();
         var enabledItems = _lastScan
             .Where(i => enabled.Any(c => c.Id == i.Category.Id))
+            // Action categories (DNS flush, clipboard history) have no measurable
+            // file set; keep them visible even though their scan size is zero.
             .Where(i => i.Bytes > 0 || i.Category.Kind.IsAction())
             .OrderByDescending(i => i.Bytes)
             .ToArray();
-        var totalBytes = enabledItems.Sum(i => i.Bytes);
-        var registryEntries = enabledItems.Where(i => i.Category.Kind == CleanupKind.RegistryValues).Sum(i => i.Bytes);
-        RenderSummary(enabledItems, totalBytes, registryEntries);
-    }
+        var (totalBytes, registryEntries) = WindowsCleanupService.Totals(enabledItems);
 
-    /// <summary>Fills the right card with the analysis summary - header, chips, and
-    /// one clickable row per enabled category that has data.</summary>
-    private void RenderSummary(IReadOnlyList<CleanupItem> enabledItems, long totalBytes, long registryEntries)
-    {
         DetailBackButton.Visibility = Visibility.Collapsed;
         DetailGroupBadge.Visibility = Visibility.Collapsed;
         DetailHeadline.Text = "Analysis complete";
-        DetailSubHeadline.Text = enabledItems.Count == 0
+        DetailSubHeadline.Text = enabledItems.Length == 0
             ? "The selected categories are already clear."
             : "Click a category to preview its files.";
         // File counts are only known once a category is opened, so at the summary the
         // middle chip shows item count and the right chip shows history entries.
         SetChipLabels("ITEMS", "HISTORY");
-        SetChips(FormatBytes(totalBytes), enabledItems.Count.ToString(),
-            registryEntries > 0 ? $"{registryEntries:N0}" : "0");
+        SetChips(FormatBytes(totalBytes), enabledItems.Length.ToString(),
+            $"{registryEntries:N0}");
 
-        StatusText.Text = enabledItems.Count == 0
+        StatusText.Text = enabledItems.Length == 0
             ? "Nothing to clean - the selected items are already clear."
             : registryEntries > 0
-                ? $"{FormatBytes(totalBytes)} can be removed (incl. {registryEntries:N0} history entries) across {enabledItems.Count} item(s)."
-                : $"{FormatBytes(totalBytes)} can be removed across {enabledItems.Count} item(s).";
+                ? $"{FormatBytes(totalBytes)} and {registryEntries:N0} history entries can be removed across {enabledItems.Length} item(s)."
+                : $"{FormatBytes(totalBytes)} can be removed across {enabledItems.Length} item(s).";
 
         ReportPanel.Children.Clear();
         foreach (var item in enabledItems)
@@ -470,24 +464,42 @@ public sealed partial class WindowsCleanupPage : Page
         ChipRightLabel.Text = right;
     }
 
-    private void DetailBack_Click(object sender, RoutedEventArgs e) => RestoreSummary();
+    private void DetailBack_Click(object sender, RoutedEventArgs e)
+    {
+        if (_lastScan.Count == 0) return;
+        Progress.Visibility = Visibility.Collapsed; // the abandoned file listing leaves it alone
+        RenderSummary();
+    }
 
     private async void Clean_Click(object sender, RoutedEventArgs e)
     {
         var enabled = EnabledCategories();
         if (enabled.Length == 0) { StatusText.Text = "No items are enabled. Select at least one item to clean."; return; }
 
-        // _lastPreview is normally filled by Analyze; the fallback build enumerates
-        // every category's files, so keep it off the UI thread too.
-        var preview = _lastPreview ?? await Task.Run(() => _service.BuildPreview(enabled, _settings.ExcludedPaths));
-        if (preview.TotalItems == 0) { StatusText.Text = "Run Analyze first - there is nothing to clean."; return; }
-
-        var review = enabled.Where(c => c.Risk != CleanupRisk.Safe).ToArray();
-        if (!await ConfirmPreviewAsync(preview, review)) { StatusText.Text = "Cleanup was not confirmed."; return; }
-
+        // Disabled before the first await: building the preview can take a while, and
+        // a second click used to start a second clean behind it.
         AnalyzeButton.IsEnabled = false;
         CleanButton.IsEnabled = false;
+        var confirmed = false;
+        try
+        {
+            // _lastPreview is normally filled by Analyze; the fallback build enumerates
+            // every category's files, so keep it off the UI thread too.
+            var preview = _lastPreview ?? await Task.Run(() => _service.BuildPreview(enabled, _settings.ExcludedPaths));
+            if (preview.TotalItems == 0) { StatusText.Text = "Run Analyze first - there is nothing to clean."; return; }
+
+            var review = enabled.Where(c => c.Risk != CleanupRisk.Safe).ToArray();
+            confirmed = await ConfirmPreviewAsync(preview, review);
+            if (!confirmed) { StatusText.Text = "Cleanup was not confirmed."; return; }
+        }
+        catch (Exception ex) { StatusText.Text = ex.Message; return; }
+        finally
+        {
+            if (!confirmed) { AnalyzeButton.IsEnabled = true; CleanButton.IsEnabled = true; }
+        }
+
         CancelButton.IsEnabled = true;
+        ++_reportGeneration;
         Progress.Visibility = Visibility.Visible;
         Progress.IsIndeterminate = true;
         ReportPanel.Children.Clear();
@@ -573,19 +585,9 @@ public sealed partial class WindowsCleanupPage : Page
     private static async Task RecordManualCleanupAsync(CleanupReport report)
     {
         await new CleanupStatsStore().RecordAsync(report.Result.ItemsRemoved, report.Result.BytesRecovered);
-        try
-        {
-            await new ActivityStore().AddAsync(new ActivityEntry(
-                DateTimeOffset.UtcNow,
-                "Windows Cleanup",
-                $"Manual clean - removed {report.Result.ItemsRemoved:N0} item(s), {FormatBytes(report.Result.BytesRecovered)} recovered, {report.Skipped.Count:N0} skipped.",
-                ActivityStore.BreakdownLines(report.Breakdown)));
-        }
-        catch
-        {
-            // Activity history is diagnostic; a completed cleanup must not be
-            // reported as failed if the history file cannot be written.
-        }
+        await ActivityStore.TryAddAsync("Windows Cleanup",
+            $"Manual clean - removed {report.Result.ItemsRemoved:N0} item(s), {FormatBytes(report.Result.BytesRecovered)} recovered, {report.Skipped.Count:N0} skipped.",
+            ActivityStore.BreakdownLines(report.Breakdown));
     }
 
     private static StackPanel BuildResultRow(CleanupCategory category, CleanupReport result)

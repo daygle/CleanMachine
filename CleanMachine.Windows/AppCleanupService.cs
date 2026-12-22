@@ -12,7 +12,7 @@ public sealed class AppCleanupService
 
     /// <summary>Detects all catalog apps and scans their temp files.</summary>
     public Task<IReadOnlyList<AppScan>> ScanAllAsync(CancellationToken token = default)
-        => Task.Run<IReadOnlyList<AppScan>>(() => AppCatalog.Definitions.Select(ScanApp).ToArray(), token);
+        => Task.Run<IReadOnlyList<AppScan>>(() => AppCatalog.Definitions.Select(def => ScanApp(def, token)).ToArray(), token);
 
     /// <summary>Catalog apps detected on this PC, without sizing their files - cheap
     /// enough to fill a picker.</summary>
@@ -24,7 +24,7 @@ public sealed class AppCleanupService
         => Task.Run(() =>
         {
             var def = AppCatalog.Find(appId);
-            return def is null ? null : ScanApp(def);
+            return def is null ? null : ScanApp(def, token);
         }, token);
 
     /// <summary>Every item of every installed app in <paramref name="scans"/>, in the
@@ -76,7 +76,7 @@ public sealed class AppCleanupService
             var def = AppCatalog.Find(appId);
             if (def is null) continue;
 
-            var scan = ScanApp(def);
+            var scan = ScanApp(def, token);
             var items = scan.Items.Where(item => paths.Contains(item.FullPath)).ToList();
             var totalFiles = items.Sum(item => item.FileCount);
             var completedFiles = 0;
@@ -86,7 +86,7 @@ public sealed class AppCleanupService
                 var isDirectory = Directory.Exists(item.FullPath);
                 try
                 {
-                    if (IsExcluded(item.FullPath, excludedPaths)) continue;
+                    if (NativeSafety.IsExcluded(item.FullPath, excludedPaths)) continue;
                     // Never delete through a junction/symlink. The recursive walker skips
                     // reparse points inside the tree, but the item's own root is not covered
                     // by that, so prove it is a real entry before removing anything under (or
@@ -103,7 +103,7 @@ public sealed class AppCleanupService
                             token.ThrowIfCancellationRequested();
                             try
                             {
-                                if (IsExcluded(file, excludedPaths)) continue;
+                                if (NativeSafety.IsExcluded(file, excludedPaths)) continue;
                                 // No per-file link check: the walker skips links and
                                 // SafeDeletion refuses one by handle at delete time.
                                 var info = new FileInfo(file);
@@ -163,8 +163,9 @@ public sealed class AppCleanupService
         }
     }
 
-    private static AppScan ScanApp(AppDefinition def)
+    private static AppScan ScanApp(AppDefinition def, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var installed = IsInstalled(def);
         var items = new List<AppTempItem>();
 
@@ -187,7 +188,7 @@ public sealed class AppCleanupService
                         if (NativeSafety.IsReparsePoint(fullPath) || !IsAllowedLocation(root, fullPath)) continue;
                         if (Directory.Exists(fullPath))
                         {
-                            var item = SizeDirectory(fullPath, entry.Description);
+                            var item = SizeDirectory(fullPath, entry.Description, token);
                             if (item.FileCount > 0) items.Add(item);
                         }
                         else if (File.Exists(fullPath))
@@ -218,16 +219,25 @@ public sealed class AppCleanupService
         return details.OrderBy(d => d.Path, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
-    internal static AppTempItem SizeDirectory(string path, string description)
+    /// <summary>Totals a folder's files. A folder past the walker's work limit (an
+    /// npm cache can hold several hundred thousand files) keeps the count reached so
+    /// far: dropping it left the largest caches off the page, with no way to clean
+    /// them. The clean itself reports when it stops early.</summary>
+    internal static AppTempItem SizeDirectory(string path, string description, CancellationToken token = default)
     {
         long totalBytes = 0;
         var fileCount = 0;
-        foreach (var file in FileEnumeration.Files(path))
+        try
         {
-            try { totalBytes += new FileInfo(file).Length; fileCount++; }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            foreach (var file in FileEnumeration.Files(path, token))
+            {
+                try { totalBytes += new FileInfo(file).Length; fileCount++; }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
         return new AppTempItem(description, totalBytes, fileCount, path);
     }
 
@@ -415,9 +425,6 @@ public sealed class AppCleanupService
         return Path.Combine(segments[..stop].Prepend(rootPath).ToArray());
     }
 
-    private static bool IsExcluded(string path, IReadOnlySet<string>? exclusions)
-        => exclusions?.Any(root => NativeSafety.IsWithin(path, root)) == true;
-
     private static string ResolveRoot(AppDataRoot root) => root switch
     {
         AppDataRoot.LocalAppData => LocalAppData,
@@ -440,7 +447,7 @@ public sealed class AppCleanupService
             foreach (var dir in FileEnumeration.Directories(root, token).OrderByDescending(d => d.Length))
             {
                 token.ThrowIfCancellationRequested();
-                if (IsExcluded(dir, excludedPaths) || NativeSafety.IsReparsePoint(dir)) continue;
+                if (NativeSafety.IsExcluded(dir, excludedPaths) || NativeSafety.IsReparsePoint(dir)) continue;
                 try
                 {
                     if (!Directory.EnumerateFileSystemEntries(dir).Any())

@@ -201,7 +201,9 @@ public sealed partial class RegistryCarePage : Page
     /// than removed.</summary>
     private async void AutoSelectAll_Changed(object sender, RoutedEventArgs e)
     {
-        if (!_ready || _findings.Count == 0) return;
+        // Saved even with nothing listed yet: the switch also decides the ticks of
+        // the next scan.
+        if (!_ready) return;
         _settings.AutoSelectAllRegistry = AutoSelectAllCheck.IsChecked == true;
         _applyingDefaults = true;
         try
@@ -410,8 +412,8 @@ public sealed partial class RegistryCarePage : Page
 
         DetailPanel.Children.Clear();
         DetailPanel.Children.Add(DetailRow("Key", $"{finding.Hive}\\{finding.Path}"));
-        if (!string.IsNullOrEmpty(finding.ValueName))
-            DetailPanel.Children.Add(DetailRow("Value", finding.ValueName));
+        if (finding.ValueName is not null)
+            DetailPanel.Children.Add(DetailRow("Value", finding.ValueName.Length == 0 ? "(Default)" : finding.ValueName));
         DetailPanel.Children.Add(DetailRow("Reason", finding.Reason));
         DetailPanel.Children.Add(DetailRow("Eligibility", cleanable
             ? "Eligible for automatic cleaning (low risk, high confidence, backed up first)."
@@ -526,7 +528,7 @@ public sealed partial class RegistryCarePage : Page
             DetailGroupBadge.Visibility = Visibility.Collapsed;
             DetailPanel.Children.Clear();
             foreach (var finding in clean.Cleaned ?? [])
-                DetailPanel.Children.Add(BuildResultRow(finding, skipped: false, reason: null));
+                DetailPanel.Children.Add(BuildResultRow(finding));
 
             if ((clean.Cleaned?.Count ?? 0) == 0)
                 DetailPanel.Children.Add(new TextBlock
@@ -564,36 +566,24 @@ public sealed partial class RegistryCarePage : Page
     private static async Task RecordManualCleanupAsync(RegistryCleanResult result)
     {
         await new CleanupStatsStore().RecordAsync(result.Removed, 0);
-        try
-        {
-            var byCategory = (result.Cleaned ?? [])
-                .GroupBy(f => f.Category)
-                .Select(g => new CleanupCategoryResult(g.Key, g.Count(), 0))
-                .ToArray();
-            await new ActivityStore().AddAsync(new ActivityEntry(
-                DateTimeOffset.UtcNow,
-                "Registry Care",
-                $"Manual clean - removed {result.Removed:N0} registry item(s), {result.Skipped.Count:N0} skipped.",
-                ActivityStore.BreakdownLines(byCategory)));
-        }
-        catch
-        {
-            // Activity history is diagnostic; cleanup completion must not be
-            // reported as failed when the history file is unavailable.
-        }
+        var byCategory = (result.Cleaned ?? [])
+            .GroupBy(f => f.Category)
+            .Select(g => new CleanupCategoryResult(g.Key, g.Count(), 0))
+            .ToArray();
+        await ActivityStore.TryAddAsync("Registry Care",
+            $"Manual clean - removed {result.Removed:N0} registry item(s), {result.Skipped.Count:N0} skipped.",
+            ActivityStore.BreakdownLines(byCategory));
     }
 
-    private static Border BuildResultRow(RegistryFinding finding, bool skipped, string? reason)
+    private static Border BuildResultRow(RegistryFinding finding)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, MinHeight = 26 };
         row.Children.Add(new FontIcon
         {
-            Glyph = skipped ? "\xE711" : "\xE73E", // Cancel : CheckMark
+            Glyph = "\xE73E", // CheckMark
             FontSize = 13,
             VerticalAlignment = VerticalAlignment.Center,
-            Foreground = new SolidColorBrush(skipped
-                ? global::Windows.UI.Color.FromArgb(255, 0xC7, 0x77, 0x5D)
-                : global::Windows.UI.Color.FromArgb(255, 0x28, 0x6E, 0x58))
+            Foreground = new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 0x28, 0x6E, 0x58))
         });
         row.Children.Add(new TextBlock
         {
@@ -603,16 +593,6 @@ public sealed partial class RegistryCarePage : Page
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 0x27, 0x36, 0x30))
         });
-        if (skipped)
-        {
-            row.Children.Add(new TextBlock
-            {
-                Text = reason ?? "skipped",
-                FontSize = 11,
-                VerticalAlignment = VerticalAlignment.Center,
-                Foreground = new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 0xC7, 0x77, 0x5D))
-            });
-        }
         return new Border
         {
             Background = new SolidColorBrush(global::Windows.UI.Color.FromArgb(255, 0xFB, 0xFD, 0xFC)),

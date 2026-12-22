@@ -163,8 +163,8 @@ public sealed partial class BackupsPage : Page
         {
             await RegistryCareService.RestoreBackupAsync(backup);
             FooterText.Text = $"Restored '{Path.GetFileName(backup.FilePath)}' into your user registry.";
-            await new ActivityStore().AddAsync(new ActivityEntry(DateTimeOffset.UtcNow,
-                "Registry Backup Restored", $"Restored {Path.GetFileName(backup.FilePath)} from the backups folder."));
+            await ActivityStore.TryAddAsync("Registry Backup Restored",
+                $"Restored {Path.GetFileName(backup.FilePath)} from the backups folder.");
         }
         catch (Exception ex)
         {
@@ -187,8 +187,8 @@ public sealed partial class BackupsPage : Page
         try
         {
             await Task.Run(() => RegistryCareService.DeleteBackup(backup));
-            await new ActivityStore().AddAsync(new ActivityEntry(DateTimeOffset.UtcNow,
-                "Registry Backup Deleted", $"Deleted {Path.GetFileName(backup.FilePath)} from the backups folder."));
+            await ActivityStore.TryAddAsync("Registry Backup Deleted",
+                $"Deleted {Path.GetFileName(backup.FilePath)} from the backups folder.");
             await LoadBackupsAsync();
             FooterText.Text = $"Deleted '{Path.GetFileName(backup.FilePath)}'.";
         }

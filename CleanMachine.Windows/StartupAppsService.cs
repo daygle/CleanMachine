@@ -27,7 +27,8 @@ public enum StartupSource
 /// Explorer StartupApproved convention (the same one Task Manager uses), so changes
 /// made here are visible in Task Manager and vice versa. Disabling a startup-folder
 /// file also uses the StartupApproved\StartupFolder key rather than renaming, so the
-/// file itself is never touched.</summary>
+/// file itself is never touched. All-users entries (HKLM and the all-users Startup
+/// folder) keep that state in HKLM, so changing them needs administrator rights.</summary>
 public sealed class StartupAppsService
 {
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -42,6 +43,14 @@ public sealed class StartupAppsService
 
     /// <summary>Binary value Explorer writes for a disabled entry (first byte odd).</summary>
     private static readonly byte[] DisabledApproval = [0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+    private const string AdministratorRequired =
+        "Administrator rights are required to change entries that apply to all users. Run CleanMachine as administrator, or use Task Manager > Startup apps.";
+
+    // Remove never touches all-users entries, elevated or not, so the message must
+    // not suggest that running as administrator would change that.
+    private const string AllUsersRemovalRefused =
+        "This entry applies to all users, so CleanMachine does not remove it. Turn it off in Task Manager > Startup apps instead.";
 
     public IReadOnlyList<StartupEntry> Scan()
     {
@@ -174,7 +183,7 @@ public sealed class StartupAppsService
                 var ext = Path.GetExtension(file).ToLowerInvariant();
                 // Only include executables and shortcuts; skip desktop.ini etc.
                 if (ext is not (".exe" or ".lnk" or ".bat" or ".cmd" or ".vbs" or ".ps1")) continue;
-                var enabled = IsFolderEntryEnabled(Path.GetFileName(file));
+                var enabled = IsFolderEntryEnabled(file);
                 entries.Add(new StartupEntry(
                     name,
                     file,
@@ -187,37 +196,31 @@ public sealed class StartupAppsService
         }
     }
 
-    private static bool IsFolderEntryEnabled(string fileName)
+    private static bool IsFolderEntryEnabled(string file)
     {
         try
         {
-            using var root = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default);
-            using var approved = root.OpenSubKey(ExplorerStartupFolderKey);
-            if (approved?.GetValue(fileName) is byte[] data && data.Length >= 1)
-                return (data[0] & 1) == 0;
+            using var root = RegistryKey.OpenBaseKey(FolderHive(file), RegistryView.Registry64);
+            return IsRegistryEntryEnabled(root, ExplorerStartupFolderKey, Path.GetFileName(file));
         }
-        catch { /* fall through */ }
-        return true;
+        catch { return true; }
     }
 
-    /// <summary>Disables or enables a startup entry. For registry entries this
-    /// toggles the StartupApproved value in the entry's own hive (all-users
-    /// entries therefore need administrator rights); for startup
-    /// folder entries it toggles the StartupApproved\StartupFolder flag so the
-    /// file itself is never modified.</summary>
+    /// <summary>The hive holding a startup-folder file's enabled state: HKLM for the
+    /// all-users folder, the user's own hive otherwise.</summary>
+    private static RegistryHive FolderHive(string file)
+        => IsWithinFolder(file, Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup))
+            ? RegistryHive.LocalMachine : RegistryHive.CurrentUser;
+
+    /// <summary>Whether a file lives in a known folder. An unresolved (empty) folder
+    /// contains nothing.</summary>
+    internal static bool IsWithinFolder(string file, string folder)
+        => !string.IsNullOrEmpty(folder) && NativeSafety.IsWithin(file, folder);
+
+    /// <summary>Disables or enables a startup entry by toggling its StartupApproved
+    /// value in the entry's own hive (all-users entries therefore need administrator
+    /// rights). The Run value or startup-folder file itself is never modified.</summary>
     public bool ToggleEnabled(StartupEntry entry, bool enable, out string? error)
-    {
-        error = null;
-        if (entry.Source is StartupSource.StartupFolder)
-        {
-            if (ToggleFolderEntry(entry, enable)) return true;
-            error = "The startup folder setting could not be changed.";
-            return false;
-        }
-        return ToggleRegistryEntry(entry, enable, out error);
-    }
-
-    private static bool ToggleRegistryEntry(StartupEntry entry, bool enable, out string? error)
     {
         error = null;
         try
@@ -228,13 +231,10 @@ public sealed class StartupAppsService
             // a no-op that reported success - the toggle snapped back on the next
             // scan and the program kept starting. HKLM needs elevation, so for an
             // unelevated app that write is refused and the UI reverts the toggle.
-            var hive = entry.Source == StartupSource.RegistryLocalMachine
-                ? RegistryHive.LocalMachine : RegistryHive.CurrentUser;
-            var approvalPath = ApprovalPathFor(entry);
+            var (hive, approvalPath, valueName) = ApprovalFor(entry);
             using var root = RegistryKey.OpenBaseKey(hive, RegistryView.Registry64);
             using var approved = root.OpenSubKey(approvalPath, writable: true)
                 ?? root.CreateSubKey(approvalPath, writable: true);
-            var valueName = entry.ValueName;
             if (approved is null || string.IsNullOrEmpty(valueName))
             {
                 error = "The startup setting could not be opened.";
@@ -248,11 +248,11 @@ public sealed class StartupAppsService
             return true;
         }
         catch (Exception ex) when ((ex is UnauthorizedAccessException or System.Security.SecurityException)
-                                   && entry.Source == StartupSource.RegistryLocalMachine)
+                                   && ApprovalFor(entry).Hive == RegistryHive.LocalMachine)
         {
-            // Same wording as Remove: an unelevated app cannot change an
-            // all-users entry, and "could not disable" alone did not say why.
-            error = "Administrator rights are required to change entries that apply to all users. Run CleanMachine as administrator, or use Task Manager > Startup apps.";
+            // An unelevated app cannot change an all-users entry, and "could not
+            // disable" alone did not say why.
+            error = AdministratorRequired;
             return false;
         }
         catch (Exception ex)
@@ -263,28 +263,21 @@ public sealed class StartupAppsService
         }
     }
 
-    private static bool ToggleFolderEntry(StartupEntry entry, bool enable)
+    /// <summary>Where an entry's enabled state is stored.</summary>
+    internal static (RegistryHive Hive, string KeyPath, string ValueName) ApprovalFor(StartupEntry entry)
     {
-        try
+        if (entry.Source is StartupSource.StartupFolder)
         {
-            var fileName = Path.GetFileName(entry.FilePath ?? entry.Command);
-            using var root = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Default);
-            using var approved = root.CreateSubKey(ExplorerStartupFolderKey, writable: true);
-            if (approved is null || string.IsNullOrEmpty(fileName)) return false;
-
-            if (enable)
-                approved.DeleteValue(fileName, throwOnMissingValue: false);
-            else
-                approved.SetValue(fileName, DisabledApproval, RegistryValueKind.Binary);
-            return true;
+            var file = entry.FilePath ?? entry.Command;
+            return (FolderHive(file), ExplorerStartupFolderKey, Path.GetFileName(file));
         }
-        catch { return false; }
+        return (entry.Source == StartupSource.RegistryLocalMachine ? RegistryHive.LocalMachine : RegistryHive.CurrentUser,
+            ApprovalPathFor(entry), entry.ValueName);
     }
 
     /// <summary>Removes a startup entry entirely: deletes the registry value or
-    /// deletes the file from the startup folder. All-users entries require
-    /// administrator rights and are refused with a clear message rather than
-    /// attempted silently.</summary>
+    /// deletes the file from the startup folder. All-users entries are always
+    /// refused with a clear message: another account may rely on them.</summary>
     public bool Remove(StartupEntry entry, out string? error)
     {
         error = null;
@@ -292,14 +285,9 @@ public sealed class StartupAppsService
         if (entry.Source is StartupSource.StartupFolder)
         {
             var path = entry.FilePath ?? entry.Command;
-            // An empty known-folder path is not a prefix of anything: StartsWith("") is
-            // true for every path, so the guard below would refuse every per-user
-            // startup-folder removal with a message about administrator rights.
-            var commonStartup = Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup);
-            if (!string.IsNullOrEmpty(commonStartup)
-                && path.StartsWith(commonStartup, StringComparison.OrdinalIgnoreCase))
+            if (FolderHive(path) == RegistryHive.LocalMachine)
             {
-                error = "Administrator rights are required to remove entries from the all-users startup folder. Disable it instead, or run CleanMachine as administrator.";
+                error = AllUsersRemovalRefused;
                 return false;
             }
             try
@@ -325,7 +313,7 @@ public sealed class StartupAppsService
 
         if (entry.Source is StartupSource.RegistryLocalMachine)
         {
-            error = "Administrator rights are required to remove entries that apply to all users. Disable it instead, or run CleanMachine as administrator.";
+            error = AllUsersRemovalRefused;
             return false;
         }
 

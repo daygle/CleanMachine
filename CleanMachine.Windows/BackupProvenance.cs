@@ -127,6 +127,9 @@ internal static class BackupProvenance
         }
         catch (IOException) { return; }
         catch (UnauthorizedAccessException) { return; }
+        // ComputeSha256's size cap, which is not an IOException. The file stays
+        // unrecorded, so the export is refused as a restore point.
+        catch (InvalidDataException) { return; }
 
         var name = Path.GetFileName(filePath);
         try
@@ -183,6 +186,7 @@ internal static class BackupProvenance
             }
             catch (IOException) { return null; }
             catch (UnauthorizedAccessException) { return null; }
+            catch (InvalidDataException) { return null; }
         }
         return null;
     }

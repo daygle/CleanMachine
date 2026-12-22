@@ -1,6 +1,6 @@
 # CleanMachine
 
-CleanMachine is a native Windows 10/11 desktop application built with **C#/.NET 10 and WinUI 3** (Windows App SDK 2.5).
+CleanMachine is a native Windows 10/11 desktop application built with **C#/.NET 10 and WinUI 3** (Windows App SDK 2.6).
 
 ## Project
 
@@ -9,7 +9,7 @@ CleanMachine is a native Windows 10/11 desktop application built with **C#/.NET 
 - Safe browser-cache and Windows-cleanup review workflows
 - Read-only Registry Care with `.reg` backup/restore helpers
 - Startup program management and an installed-apps viewer/uninstaller launcher
-- One-click "Clean All Safe Items" with a single confirmation
+- "Clean Everything" from the tray menu, running all four Quick Cleans in one go
 - Persistent cleanup statistics and a live per-area availability dashboard
 - Distributed and updated exclusively through the Microsoft Store (no in-app updater)
 
@@ -18,13 +18,13 @@ CleanMachine is a native Windows 10/11 desktop application built with **C#/.NET 
 ### Overview
 - Lifetime and 30-day cleanup stats: items cleaned, space recovered, last cleanup time
 - Live availability cards per area (Browser Cleaner, Windows Cleanup, Registry Care, Application Cleanup) showing what could be cleaned right now; results are cached for a few minutes so revisiting is instant, and any cleanup invalidates the cache
-- "Clean All Safe Items" runs every area's safe cleanables in sequence behind one confirmation, with per-area figures, progress, and cancellation
+- "Clean Everything" in the tray icon's menu runs all four areas' Quick Cleans in sequence, using the same selections, and ends with one combined notification
 - Each area's Quick Clean has a gear picker choosing exactly what it includes; the Windows picker also offers the Recycle Bin as an explicit opt-in (off by default, since it permanently removes deleted items)
 
 ### Browser Cleaner
 - Multi-profile discovery across local and roaming application data
 - Configurable exclusion paths to skip specific directories (honoured by manual, Quick Clean, scheduled and browser-exit cleans)
-- Process-lock detection requires every supported browser to be closed before a manual clean
+- Process-lock detection requires the browsers being cleaned to be closed before a manual clean; other browsers can stay open
 - Quick Clean and scheduled runs clear only the cache item, never user data, and leave cache files written in the last 10 minutes alone so an open browser is not disturbed
 - Detects Chrome, Edge, Brave, Opera, Opera GX, Vivaldi, Chromium, Thorium, Firefox, LibreWolf, Waterfox, Floorp and Internet Explorer in a two-pane list/detail view: browsers (with their items) on the left, a summary header, size/file/item chips, and a per-item drill-down on the right
 - Per-item selection: safe items (cache, crash reports, metrics) are on by default; destructive items (sessions, bookmark backups, cookies, history, downloads, autofill, saved passwords) are opt-in behind a confirmation. Your tick choices are remembered across navigation and restarts
@@ -60,7 +60,7 @@ CleanMachine is a native Windows 10/11 desktop application built with **C#/.NET 
 - Safe category scanning: temporary files, thumbnail and icon caches, error reports, internet cache, Remote Desktop cache, PowerShell history, GPU shader caches (NVIDIA/AMD/Intel), custom jump lists, Microsoft Store cache, certificate revocation cache (CryptnetUrlCache), Windows Spotlight image cache, and more. Everything is per-user: CleanMachine never needs administrator rights, so nothing under the Windows folder (Prefetch, event logs, Windows Update caches) is offered
 - Review-tier (off by default, confirm first): Recycle Bin, downloaded files by type, Action Center notification history, Win+V clipboard history (cleared through the Windows clipboard API), and the Windows internet cookie store (can sign some apps out)
 - History/MRU categories (Run, Search, Open/Save dialog, Recent, jump lists) clear recursively through sub-keys, so entries stored inside sub-keys (e.g. the Open/Save dialog MRUs) are actually removed
-- Categories with nothing to clean are hidden from the selection list (shared, cached scan with the Overview card); if a scan fails the full catalog is shown so nothing becomes unreachable
+- Categories with nothing to clean are hidden from the selection list (tick Show All to list them)
 - Per-category enable/disable persisted in settings, honoring per-user overrides; the list re-measures after a clean
 - Recycle Bin cleanup through native `SHEmptyRecycleBin` (requires explicit confirmation)
 - Reparse-point and junction protection
@@ -69,8 +69,8 @@ CleanMachine is a native Windows 10/11 desktop application built with **C#/.NET 
 
 ### Startup Apps
 - Enumerates HKCU/HKLM Run and RunOnce values plus per-user and common startup folders, grouped by location
-- Enable/disable uses the same Explorer `StartupApproved` convention as Task Manager (no elevation needed, state visible in both places)
-- Remove deletes only the auto-start entry; all-users entries are refused with a clear message since they need elevation
+- Enable/disable uses the same Explorer `StartupApproved` convention as Task Manager, so the state is visible in both places. Your own entries need no elevation; entries that apply to all users need administrator rights
+- Remove deletes only the auto-start entry; all-users entries are never removed, since other accounts may rely on them
 
 ### Installed Apps
 - Lists Win32 apps from the standard uninstall registry keys (both 64-bit and 32-bit registry views) plus Store packages, with version, publisher, size, and install date
@@ -79,7 +79,7 @@ CleanMachine is a native Windows 10/11 desktop application built with **C#/.NET 
 - CleanMachine never deletes another program's files itself
 
 ### Activity
-- Chronological log of automated cleanups: browser-exit and system monitoring, scheduled runs, and Clean All, with items removed and space recovered (individual manual page runs record into the Overview stats)
+- Chronological log of cleanups - manual runs, Quick Cleans, browser-exit and system monitoring, and scheduled runs - with items removed and space recovered
 
 ### Scheduled Cleanup
 - Recurring cleanup on Daily / Weekly / Monthly schedules or at logon, registered with Windows Task Scheduler so it runs even while the app is closed
@@ -100,7 +100,6 @@ CleanMachine is a native Windows 10/11 desktop application built with **C#/.NET 
 
 ### Settings
 - Settings save instantly on change - there is no Save button (Restore Defaults applies immediately too)
-- System monitoring threshold (entered in MB or GB), action, and a picker for exactly which safe categories the monitor cleans
 - "Start CleanMachine when I sign in to Windows" toggle, independent of the background services; a logon start opens straight to the tray. It uses the package's startup task, so it also shows (and can be switched off) in Task Manager and Settings > Apps > Startup
 - After a Microsoft Store update closes the running app, Windows restarts it straight to the tray, so background cleaning carries on (Windows only does this for an app that had been running for at least a minute)
 - Minimize to tray options (start minimized, on close, on minimize; taskbar visibility)
@@ -116,11 +115,11 @@ CleanMachine is a native Windows 10/11 desktop application built with **C#/.NET 
 
 ## Safety model
 
-All destructive workflows are review-first. Browser cleaning requires supported browsers to be closed; safe items (caches, crash reports, metrics) are selected by default, while destructive items (cookies, history, saved passwords) are opt-in behind a confirmation. Registry Care deletes only after intact, provenanced `.reg` backups covering every eligible finding, only from an allow-listed set of per-user paths, and only after re-checking that allow-list at the moment of deletion. Restoring a registry backup is bounded by the same allow-list, and only restore points the app recorded at export can be restored at all. Windows Cleanup rejects recently modified, locked, inaccessible, and reparse-point paths, and accepts only its built-in cleanup categories. Every deletion path - including Recycle Bin auto-empty - checks the target is inside a trusted folder and is not a reparse point. Recycle Bin cleanup requires explicit confirmation. CleanMachine does not modify the protected Windows component store. Session and bookmark recovery files require opt-in. Firefox history/download cleanup is refused because deleting its shared database would also delete bookmarks; use Firefox’s own history controls. Office’s pending-upload cache and the Windows Media Player library are not application temp targets. See [SECURITY.md](SECURITY.md) for remaining limitations.
+All destructive workflows are review-first. Manual browser cleaning requires the browsers being cleaned to be closed; safe items (caches, crash reports, metrics) are selected by default, while destructive items (cookies, history, saved passwords) are opt-in behind a confirmation. Registry Care deletes only after intact, provenanced `.reg` backups covering every eligible finding, only from an allow-listed set of per-user paths, and only after re-checking that allow-list at the moment of deletion. Restoring a registry backup is bounded by the same allow-list, and only restore points the app recorded at export can be restored at all. Windows Cleanup rejects recently modified, locked, inaccessible, and reparse-point paths, and accepts only its built-in cleanup categories. Every deletion path - including Recycle Bin auto-empty - checks the target is inside a trusted folder and is not a reparse point. Recycle Bin cleanup requires explicit confirmation. CleanMachine does not modify the protected Windows component store. Session and bookmark recovery files require opt-in. Firefox history/download cleanup is refused because deleting its shared database would also delete bookmarks; use Firefox’s own history controls. Office’s pending-upload cache and the Windows Media Player library are not application temp targets. See [SECURITY.md](SECURITY.md) for remaining limitations.
 
 Settings are treated as untrusted input on load: `settings.json` decides what gets deleted, so it is read with a size bound and every value is clamped back into range before anything acts on it. See [SECURITY.md](SECURITY.md) for what this does and does not protect against.
 
-"Clean All Safe Items" is bounded the same way: only non-destructive browser cache items, enabled Safe-risk Windows categories, application temp files, and registry findings passing the safety gate (with a mandatory backup) are included. Downloads, documents, Review/Advanced categories, and destructive browser items are never touched by it. Quick Clean is bounded the same way, with one deliberate exception: the Recycle Bin can be opted into per user choice in its picker, and ticking it there is the confirmation its Review risk requires.
+Quick Clean, and "Clean Everything", which runs all four of them, are bounded the same way: only non-destructive browser cache items, enabled Safe-risk Windows categories, application temp files, and registry findings passing the safety gate (with a mandatory backup) are included. Downloads, documents, Review/Advanced categories, and destructive browser items are never touched by them, with one deliberate exception: the Recycle Bin can be opted into per user choice in its picker, and ticking it there is the confirmation its Review risk requires.
 
 Startup Apps changes affect only auto-start entries, never the programs themselves. Installed Apps uninstalls run the vendor's own uninstaller; CleanMachine does not delete other programs' files.
 
@@ -169,17 +168,10 @@ and are migrated across on first launch. If neither is writable, Registry Care
 exports fall back to `%TEMP%\CleanMachine\Backups` - restore points stay
 restorable there, but the settings and history do not move.
 
-Uninstalling from **Settings > Uninstall
-CleanMachine...** inside the app closes the app, removes the
-startup entry and scheduled cleanup tasks, sweeps away a desktop shortcut the app may
-have created itself, and then asks whether to also delete that data folder; the
-default answer is **No** so an accidental uninstall never destroys your history.
-Choose **Yes** for a clean slate.
-
-The **MSIX** build gets the same treatment from **Settings > Uninstall CleanMachine...**
-inside the app: Windows' own MSIX uninstall cannot ask first and used to leave the desktop
-shortcut behind (a package has no uninstall hook), so the in-app flow confirms, offers the
-same keep/delete choice for the data (keeping is the default), removes the desktop
-shortcut, scheduled cleanup tasks, and startup entry, and then removes the package.
+Use **Settings > Uninstall CleanMachine...** inside the app. A package has no
+uninstall hook, so Windows' own uninstall cannot ask first or clean up after the
+app. The in-app flow confirms, asks whether to also delete your data (keeping it
+is the default), removes the desktop shortcut, scheduled cleanup tasks, and
+startup entry, and then removes the package.
 App data lives in the same durable per-user folder described above, so keeping the data means a
 reinstall picks up where you left off - and uninstalling from Windows Settings keeps it too.

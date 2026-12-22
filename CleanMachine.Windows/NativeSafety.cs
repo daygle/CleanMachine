@@ -103,6 +103,11 @@ public static class NativeSafety
         catch (IOException) { full = string.Empty; return false; }
     }
 
+    /// <summary>True when the path is one of the user's excluded locations or
+    /// anything beneath one.</summary>
+    public static bool IsExcluded(string path, IReadOnlySet<string>? exclusions)
+        => exclusions?.Any(root => IsWithin(path, root)) == true;
+
     public static bool IsWithin(string path, string parent)
     {
         if (!TryGetFullPath(path, out var full) || !TryGetFullPath(parent, out var root)) return false;

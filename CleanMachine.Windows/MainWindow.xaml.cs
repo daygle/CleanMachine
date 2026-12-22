@@ -583,14 +583,9 @@ public sealed partial class MainWindow : Window
         _cleaningActive = active;
         if (active)
         {
-            if (!_trayCleaningAnimation)
-            {
-                // Animation disabled: static icon, busy tooltip only.
-                _trayIcon?.SetTip(BusyTip);
-                return;
-            }
             _trayIcon?.SetTip(BusyTip);
-            StartCleaningAnimation();
+            // With the animation disabled the static icon and busy tooltip are all there is.
+            if (_trayCleaningAnimation) StartCleaningAnimation();
         }
         else
         {
@@ -687,15 +682,8 @@ public sealed partial class MainWindow : Window
                 // activity log, which the user may never open - so surface the
                 // failure on the tray's own channel, a toast, as well.
                 AppNotifications.ShowQuickCleanFailed(area, ex.Message);
-                try
-                {
-                    await new ActivityStore().AddAsync(new ActivityEntry(
-                        DateTimeOffset.UtcNow,
-                        $"Quick Clean - {QuickCleanService.Title(area)}",
-                        $"Quick Clean failed: {ex.Message}"),
-                        CancellationToken.None);
-                }
-                catch { /* logging the failure is best-effort */ }
+                await ActivityStore.TryAddAsync($"Quick Clean - {QuickCleanService.Title(area)}",
+                    $"Quick Clean failed: {ex.Message}");
             }
         });
     }
@@ -729,15 +717,8 @@ public sealed partial class MainWindow : Window
                         catch (Exception ex)
                         {
                             failures.Add($"{QuickCleanService.Title(area)} failed: {ex.Message}");
-                            try
-                            {
-                                await new ActivityStore().AddAsync(new ActivityEntry(
-                                    DateTimeOffset.UtcNow,
-                                    $"Quick Clean - {QuickCleanService.Title(area)}",
-                                    $"Quick Clean failed: {ex.Message}"),
-                                    CancellationToken.None);
-                            }
-                            catch { /* logging the failure is best-effort */ }
+                            await ActivityStore.TryAddAsync($"Quick Clean - {QuickCleanService.Title(area)}",
+                                $"Quick Clean failed: {ex.Message}");
                         }
                     }
                 }
