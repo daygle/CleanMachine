@@ -262,16 +262,12 @@ public sealed class WindowsCleanupService
                     // Links are not re-checked here by path: SafeDeletion refuses a
                     // reparse point in any component atomically, by handle, which a
                     // path check made a moment earlier cannot do.
+                    // It also re-applies the two-hour limit to the opened file, and so
+                    // can tell a recent file (in use) from an unreadable one (failed).
                     if (NativeSafety.IsProtectedPath(file) || NativeSafety.IsExcluded(file, options.ExcludedPaths)
                         || IsProtectedFile(file))
                     {
                         issues.Add(new(file, "Safety check changed since discovery"));
-                        categorySkipped++;
-                        continue;
-                    }
-                    if (IsRecentlyModified(file))
-                    {
-                        issues.Add(new(file, "Recently modified", InUse: true));
                         categorySkipped++;
                         continue;
                     }
