@@ -1,6 +1,6 @@
 # CleanMachine
 
-CleanMachine is a native Windows 10/11 desktop application built with **C#/.NET 10 and WinUI 3** (Windows App SDK 2.6).
+CleanMachine is a native Windows 10/11 desktop application built with **C#/.NET 10 and WinUI 3** (Windows App SDK 2.7).
 
 ## Project
 
