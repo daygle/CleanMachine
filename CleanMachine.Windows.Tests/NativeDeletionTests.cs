@@ -33,6 +33,37 @@ public sealed class NativeDeletionTests
     }
 
     [Fact]
+    public void BusyFilesAreToldApartFromFilesThatFail()
+    {
+        Assert.True(OperatingSystem.IsWindows(), "Run this native test on Windows.");
+        using var scratch = new AuditFollowupTests.Scratch();
+        bool InUse(string path, DateTime? olderThan = null)
+        {
+            var error = Record.Exception(() => { SafeDeletion.DeleteFile(path, scratch.Root, olderThan); });
+            return SafeDeletion.IsInUse(Assert.IsAssignableFrom<IOException>(error));
+        }
+
+        var file = Path.Combine(scratch.Root, "open.tmp");
+        File.WriteAllText(file, "1234");
+        using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None)) Assert.True(InUse(file));
+        using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)) Assert.True(InUse(file));
+        Assert.True(InUse(file, DateTime.UtcNow.AddHours(-2)));
+
+        // A loaded program file has no open handle, but Windows still refuses it.
+        var library = Path.Combine(scratch.Root, "loaded.dll");
+        File.Copy(Path.Combine(Environment.SystemDirectory, "version.dll"), library);
+        var module = System.Runtime.InteropServices.NativeLibrary.Load(library);
+        try { Assert.True(InUse(library)); }
+        finally { System.Runtime.InteropServices.NativeLibrary.Free(module); }
+
+        File.SetAttributes(file, FileAttributes.ReadOnly);
+        try { Assert.False(InUse(file)); }
+        finally { File.SetAttributes(file, FileAttributes.Normal); }
+        Assert.Equal(4, SafeDeletion.DeleteFile(file, scratch.Root));
+        Assert.True(InUse(file)); // already gone
+    }
+
+    [Fact]
     public void HeldDirectoryCannotBeRenamedBeforeHandleDelete()
     {
         Assert.True(OperatingSystem.IsWindows(), "Run this native test on Windows.");

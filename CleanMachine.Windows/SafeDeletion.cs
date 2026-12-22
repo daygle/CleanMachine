@@ -20,7 +20,7 @@ internal static class SafeDeletion
             // Portable scratch-file tests only; the application is Windows-only.
             if (NativeSafety.IsReparsePoint(path)) throw new IOException("Redirected cleanup path.");
             var info = new FileInfo(path);
-            if (olderThan is { } cutoff && info.LastWriteTimeUtc > cutoff) throw new IOException("Recently modified.");
+            if (olderThan is { } cutoff && info.LastWriteTimeUtc > cutoff) throw new FileInUseException("Recently modified.");
             var length = info.Length;
             File.Delete(path);
             return length;
@@ -31,11 +31,31 @@ internal static class SafeDeletion
             throw new IOException("Not a writable ordinary file.");
         if (data.NumberOfLinks != 1) throw new IOException("Hard-linked file is not a cleanup candidate.");
         var lastWrite = DateTime.FromFileTimeUtc(((long)data.LastWrite.High << 32) | data.LastWrite.Low);
-        if (olderThan is { } threshold && lastWrite > threshold) throw new IOException("Recently modified.");
+        if (olderThan is { } threshold && lastWrite > threshold) throw new FileInUseException("Recently modified.");
         var size = ((long)data.SizeHigh << 32) | data.SizeLow;
-        MarkDeleted(lease.Handle);
+        try { MarkDeleted(lease.Handle); }
+        // The handle already holds DELETE access and the file is not read-only, so
+        // a refusal here is not about permissions: a program is running or mapping it.
+        catch (IOException ex) when (NativeError(ex) == 5) { throw new FileInUseException("File is in use.", ex); }
         return size;
     }
+
+    /// <summary>Whether a delete failed only because the entry is busy (open or
+    /// mapped by a program, just modified) or has already gone. Anything else,
+    /// including denied access, is a real failure.</summary>
+    internal static bool IsInUse(IOException ex)
+        => ex is FileInUseException or FileNotFoundException or DirectoryNotFoundException
+           // FILE_NOT_FOUND, PATH_NOT_FOUND, SHARING_VIOLATION, LOCK_VIOLATION,
+           // DELETE_PENDING, USER_MAPPED_FILE
+           || NativeError(ex) is 2 or 3 or 32 or 33 or 303 or 1224;
+
+    /// <summary>The Win32 error behind an exception: the one this class attaches,
+    /// or the one .NET packs into HResult. 0 when there is none.</summary>
+    private static int NativeError(IOException ex)
+        => ex.InnerException is Win32Exception native ? native.NativeErrorCode
+            : (ex.HResult & 0xFFFF0000) == 0x80070000 ? ex.HResult & 0xFFFF : 0;
+
+    private sealed class FileInUseException(string message, Exception? inner = null) : IOException(message, inner);
 
     internal static void DeleteEmptyDirectory(string path, string allowedRoot)
     {

@@ -192,4 +192,19 @@ public sealed class RepositoryAuditTests
             root.DeleteSubKeyTree(appPath, throwOnMissingSubKey: false);
         }
     }
+
+    [Theory]
+    [InlineData(2, true)]    // already gone
+    [InlineData(32, true)]   // sharing violation
+    [InlineData(33, true)]   // lock violation
+    [InlineData(1224, true)] // mapped by a program
+    [InlineData(5, false)]   // access denied
+    [InlineData(19, false)]  // write-protected
+    public void OnlyBusyErrorsCountAsInUse(int code, bool expected)
+    {
+        Assert.Equal(expected, SafeDeletion.IsInUse(
+            new IOException("native", new System.ComponentModel.Win32Exception(code))));
+        Assert.Equal(expected, SafeDeletion.IsInUse(new IOException("runtime", unchecked((int)0x80070000) | code)));
+        Assert.False(SafeDeletion.IsInUse(new IOException("Hard-linked file is not a cleanup candidate.")));
+    }
 }

@@ -794,14 +794,8 @@ public sealed partial class MainWindow : Window
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr CallWindowProc(IntPtr lpPrevWndFunc, IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
-    // SetWindowLongPtr only exists on 64-bit user32; route through SetWindowLong on 32-bit.
-    private static IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong) =>
-        Environment.Is64BitProcess
-            ? SetWindowLongPtr64(hWnd, nIndex, dwNewLong)
-            : new IntPtr(SetWindowLong(hWnd, nIndex, dwNewLong.ToInt32()));
-
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
-    private static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+    private static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
     private static readonly Microsoft.UI.Xaml.Media.SolidColorBrush NavActiveBrush = new(ColorFromHex("#FFFFFF"));
     private static readonly Microsoft.UI.Xaml.Media.SolidColorBrush NavIdleBrush = new(global::Windows.UI.Color.FromArgb(0, 0, 0, 0));

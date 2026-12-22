@@ -217,7 +217,10 @@ public sealed class AuditSafetyTests
     {
         var schedule = new CleanupSchedule { WindowsCategoryIds = ["system-temp"], AfterClean = ScheduleAction.Shutdown };
         Assert.True(ScheduleService.MayApplyPowerAction(schedule, [], default));
-        Assert.False(ScheduleService.MayApplyPowerAction(schedule, (string[])["Cleanup failed"], default));
+        Assert.False(ScheduleService.MayApplyPowerAction(schedule, (CleanupIssue[])[new("Windows cleanup failed", "error")], default));
+        CleanupIssue busy = new("a.tmp", "Locked or unavailable", InUse: true);
+        Assert.True(ScheduleService.MayApplyPowerAction(schedule, (CleanupIssue[])[busy], default));
+        Assert.False(ScheduleService.MayApplyPowerAction(schedule, (CleanupIssue[])[busy, new("b.tmp", "Access denied")], default));
         Assert.False(ScheduleService.MayApplyPowerAction(new CleanupSchedule(), [], default));
         Assert.False(ScheduleService.MayApplyPowerAction(new CleanupSchedule
         {

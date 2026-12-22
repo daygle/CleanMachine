@@ -1,7 +1,10 @@
 namespace CleanMachine.Windows;
 
 public sealed record CleanupProgress(string Phase, int Completed, int Total, long BytesProcessed);
-public sealed record CleanupIssue(string Path, string Reason);
+/// <summary>Something a clean left behind. <paramref name="InUse"/> marks an entry
+/// that was only busy (open in a program, just modified, or already gone) rather
+/// than one that failed; a schedule's shutdown/sleep action ignores those.</summary>
+public sealed record CleanupIssue(string Path, string Reason, bool InUse = false);
 
 /// <summary>Serializes destructive operations across manual, scheduled, and
 /// background cleanup paths. Scanning may remain concurrent, but only one operation

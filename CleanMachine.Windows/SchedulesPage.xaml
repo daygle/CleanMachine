@@ -92,7 +92,7 @@
                 <ComboBoxItem Content="Sleep"/>
               </ComboBox>
               <TextBlock x:Name="AfterWarning" Foreground="#C7775D" FontSize="11" TextWrapping="Wrap" Visibility="Collapsed"
-                         Text="The PC will power off 60 seconds after a successful clean. Run 'shutdown /a' to abort."/>
+                         Text="The PC will power off 60 seconds after the clean, unless something failed. Files that were only in use don't stop it. Run 'shutdown /a' to abort."/>
 
               <CheckBox x:Name="WakeCheck" Content="Wake the computer to run this task" Checked="Wake_Changed" Unchecked="Wake_Changed"/>
               <TextBlock x:Name="WakeHint" Foreground="#89958F" FontSize="11" TextWrapping="Wrap" Visibility="Collapsed"
