@@ -109,7 +109,7 @@ public sealed class ScheduleService
     public static async Task<ScheduleRunResult> RunAsync(
         CleanupSchedule schedule, AppSettings settings, CancellationToken token = default, bool manual = false)
     {
-        var issues = new List<string>();
+        var issues = new List<CleanupIssue>();
         var details = new List<string>();
         var items = 0;
         long bytes = 0;
@@ -135,13 +135,13 @@ public sealed class ScheduleService
                     cancellationToken: token);
                 items += report.Result.ItemsRemoved;
                 bytes += report.Result.BytesRecovered;
-                issues.AddRange(report.Skipped.Select(s => $"{s.Path}: {s.Reason}"));
+                issues.AddRange(report.Skipped);
                 details.AddRange(ActivityStore.BreakdownLines(report.Breakdown) ?? []);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            issues.Add($"Windows cleanup failed: {ex.Message}");
+            issues.Add(new("Windows cleanup failed", ex.Message));
         }
 
         if (schedule.CleanBrowserCache)
@@ -157,13 +157,13 @@ public sealed class ScheduleService
                     skipModifiedWithin: QuickCleanService.BrowserCacheRecentWindow);
                 items += report.Result.ItemsRemoved;
                 bytes += report.Result.BytesRecovered;
-                issues.AddRange(report.Skipped.Select(s => $"{s.Path}: {s.Reason}"));
+                issues.AddRange(report.Skipped);
                 if (report.Result.ItemsRemoved > 0)
                     details.Add($"Browser caches - {report.Result.ItemsRemoved:N0} item(s), {AppNotifications.FormatBytes(report.Result.BytesRecovered)}");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                issues.Add($"Browser cleanup failed: {ex.Message}");
+                issues.Add(new("Browser cleanup failed", ex.Message));
             }
         }
 
@@ -181,14 +181,14 @@ public sealed class ScheduleService
                     var report = await appService.CleanAsync(selection, token, excludedPaths: settings.ExcludedPaths);
                     items += report.Result.ItemsRemoved;
                     bytes += report.Result.BytesRecovered;
-                    issues.AddRange(report.Skipped.Select(s => $"{s.Path}: {s.Reason}"));
+                    issues.AddRange(report.Skipped);
                     if (report.Result.ItemsRemoved > 0)
                         details.Add($"Application temp files - {report.Result.ItemsRemoved:N0} item(s), {AppNotifications.FormatBytes(report.Result.BytesRecovered)}");
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                issues.Add($"Application cleanup failed: {ex.Message}");
+                issues.Add(new("Application cleanup failed", ex.Message));
             }
         }
 
@@ -204,13 +204,13 @@ public sealed class ScheduleService
                 var review = await service.PrepareReviewAsync(selected, token);
                 // Same rule as the manual page: never clean the registry without a backup.
                 if (review.Findings.Count > 0 && review.Backups.Count == 0)
-                    issues.Add(string.IsNullOrWhiteSpace(review.BackupFailure)
-                        ? "Registry cleanup skipped: no backup could be created."
-                        : $"Registry cleanup skipped: {review.BackupFailure}");
+                    issues.Add(new("Registry cleanup skipped", string.IsNullOrWhiteSpace(review.BackupFailure)
+                        ? "no backup could be created."
+                        : review.BackupFailure));
                 else if (review.Findings.Count > 0)
                 {
                     var registryResult = await service.CleanAsync(review, token);
-                    issues.AddRange(registryResult.Skipped.Select(s => $"{s.Path}: {s.Reason}"));
+                    issues.AddRange(registryResult.Skipped);
                     var registryRemoved = registryResult.Removed;
                     items += registryRemoved;
                     if (registryRemoved > 0)
@@ -219,7 +219,7 @@ public sealed class ScheduleService
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                issues.Add($"Registry cleanup failed: {ex.Message}");
+                issues.Add(new("Registry cleanup failed", ex.Message));
             }
         }
 
@@ -240,7 +240,7 @@ public sealed class ScheduleService
             AppNotifications.ShowSystemCleanupComplete(new CleanupResult(items, bytes));
 
         if (MayApplyPowerAction(schedule, issues, token, settings.ProtectedBrowsers)) ApplyPowerAction(schedule.AfterClean);
-        return new ScheduleRunResult(items, bytes, issues);
+        return new ScheduleRunResult(items, bytes, issues.Select(i => $"{i.Path}: {i.Reason}").ToArray());
         }
         catch (OperationCanceledException)
         {
@@ -251,9 +251,12 @@ public sealed class ScheduleService
         }
     }
 
-    internal static bool MayApplyPowerAction(CleanupSchedule schedule, IReadOnlyList<string> issues,
+    /// <summary>Whether the schedule's shutdown/restart/sleep may follow this run.
+    /// Entries that were only in use do not stop it - there is nearly always one -
+    /// but anything that failed does.</summary>
+    internal static bool MayApplyPowerAction(CleanupSchedule schedule, IReadOnlyList<CleanupIssue> issues,
         CancellationToken token, IEnumerable<string>? legacyBrowserIds = null)
-        => !token.IsCancellationRequested && issues.Count == 0 && ScheduledTask.HasWork(schedule, legacyBrowserIds);
+        => !token.IsCancellationRequested && issues.All(i => i.InUse) && ScheduledTask.HasWork(schedule, legacyBrowserIds);
 
     /// <summary>Shutdown/restart use shutdown.exe with a 60-second grace period so the
     /// user can abort with <c>shutdown /a</c>; Sleep suspends immediately.</summary>

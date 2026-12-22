@@ -84,7 +84,7 @@ CleanMachine is a native Windows 10/11 desktop application built with **C#/.NET 
 ### Scheduled Cleanup
 - Recurring cleanup on Daily / Weekly / Monthly schedules or at logon, registered with Windows Task Scheduler so it runs even while the app is closed
 - Per-schedule item selection across browser caches, application temp files, Windows cleanup categories, and Registry Care categories
-- Optional post-clean action - notify, shut down, restart, or sleep - with a 60-second abort window for shutdown and restart
+- Optional post-clean action - notify, shut down, restart, or sleep - with a 60-second abort window for shutdown and restart. Files that were only in use do not stop it; a cleanup that fails does
 - Runs with least privilege, so only per-user items are touched
 
 ### Automatic Cleanup

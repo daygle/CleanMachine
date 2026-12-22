@@ -246,7 +246,7 @@ public sealed class BrowserCleanupService
                     if ((requireBrowsersClosed || definition.Destructive)
                         && GetRunningBrowsers(browser.ProcessNames).Count > 0)
                     {
-                        skipped.Add(new(browserId + ":" + itemId, "Browser is running; this item was skipped."));
+                        skipped.Add(new(browserId + ":" + itemId, "Browser is running; this item was skipped.", InUse: true));
                         continue;
                     }
 
@@ -356,7 +356,7 @@ public sealed class BrowserCleanupService
                 var info = new FileInfo(path);
                 if (modifiedCutoff is { } fileCutoff && info.LastWriteTimeUtc > fileCutoff)
                 {
-                    skipped.Add(new CleanupIssue(path, "Recently modified"));
+                    skipped.Add(new CleanupIssue(path, "Recently modified", InUse: true));
                     return (0, 0, skipped);
                 }
                 var length = SafeDeletion.DeleteFile(path, path, modifiedCutoff);
@@ -383,7 +383,7 @@ public sealed class BrowserCleanupService
                     var info = new FileInfo(file);
                     if (modifiedCutoff is { } cutoff && info.LastWriteTimeUtc > cutoff)
                     {
-                        skipped.Add(new CleanupIssue(file, "Recently modified"));
+                        skipped.Add(new CleanupIssue(file, "Recently modified", InUse: true));
                         continue;
                     }
                     var length = SafeDeletion.DeleteFile(file, path, modifiedCutoff);
@@ -391,14 +391,19 @@ public sealed class BrowserCleanupService
                     removed++;
                     bytes += length;
                 }
-                catch (IOException) { skipped.Add(new CleanupIssue(file, "File is locked or unavailable")); }
+                catch (IOException ex) { skipped.Add(new CleanupIssue(file, "File is locked or unavailable", SafeDeletion.IsInUse(ex))); }
                 catch (UnauthorizedAccessException) { skipped.Add(new CleanupIssue(file, "Access denied")); }
             }
             RemoveEmptyDirectories(path, excludedPaths, token);
         }
         // Per-file failures are caught inside the loop, so for a folder this is the
         // walk itself stopping (its work limit, or the folder vanishing).
-        catch (IOException ex) { skipped.Add(new CleanupIssue(path, Directory.Exists(path) ? $"Scan stopped early: {ex.Message}" : "Locked or unavailable")); }
+        catch (IOException ex)
+        {
+            var isDirectory = Directory.Exists(path);
+            skipped.Add(new CleanupIssue(path, isDirectory ? $"Scan stopped early: {ex.Message}" : "Locked or unavailable",
+                !isDirectory && SafeDeletion.IsInUse(ex)));
+        }
         catch (UnauthorizedAccessException) { skipped.Add(new CleanupIssue(path, "Access denied")); }
         return (removed, bytes, skipped);
     }

@@ -114,7 +114,7 @@ public sealed class AppCleanupService
                                 bytes += len;
                                 cleanedPaths.Add(file);
                             }
-                            catch (IOException) { skipped.Add(new(file, "Locked")); }
+                            catch (IOException ex) { skipped.Add(new(file, "Locked", SafeDeletion.IsInUse(ex))); }
                             catch (UnauthorizedAccessException) { skipped.Add(new(file, "Access denied")); }
                             finally
                             {
@@ -139,7 +139,7 @@ public sealed class AppCleanupService
                 // For a folder, a failure reaching here came from the walk itself
                 // (its work limit, or the folder vanishing) - per-file failures are
                 // caught inside - so say so instead of calling the folder "Locked".
-                catch (IOException ex) { skipped.Add(new(item.FullPath, isDirectory ? $"Scan stopped early: {ex.Message}" : "Locked")); }
+                catch (IOException ex) { skipped.Add(new(item.FullPath, isDirectory ? $"Scan stopped early: {ex.Message}" : "Locked", !isDirectory && SafeDeletion.IsInUse(ex))); }
                 catch (UnauthorizedAccessException) { skipped.Add(new(item.FullPath, "Access denied")); }
                 finally
                 {

@@ -5,7 +5,7 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>CleanMachine.Windows</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <Platforms>x86;x64;ARM64</Platforms>
+    <Platforms>x64;ARM64</Platforms>
     <!-- WindowsAppSDKSelfContained rejects AnyCPU ("requires a supported Windows
          architecture"), so a plain `dotnet build` failed unless the caller passed
          -p:Platform. CI and the release workflow always do, which is why this stayed
@@ -13,7 +13,7 @@
          explicit -p:Platform from the command line is a global property and still wins,
          so the x64/ARM64 bundle is unaffected. -->
     <Platform Condition="'$(Platform)' == '' or '$(Platform)' == 'AnyCPU'">x64</Platform>
-    <RuntimeIdentifiers>win-x86;win-x64;win-arm64</RuntimeIdentifiers>
+    <RuntimeIdentifiers>win-x64;win-arm64</RuntimeIdentifiers>
     <PublishProfile>win-$(Platform).pubxml</PublishProfile>
     <UseWinUI>true</UseWinUI>
     <EnableMsixTooling>true</EnableMsixTooling>

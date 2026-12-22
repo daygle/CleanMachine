@@ -263,9 +263,15 @@ public sealed class WindowsCleanupService
                     // reparse point in any component atomically, by handle, which a
                     // path check made a moment earlier cannot do.
                     if (NativeSafety.IsProtectedPath(file) || NativeSafety.IsExcluded(file, options.ExcludedPaths)
-                        || IsProtectedFile(file) || IsRecentlyModified(file))
+                        || IsProtectedFile(file))
                     {
                         issues.Add(new(file, "Safety check changed since discovery"));
+                        categorySkipped++;
+                        continue;
+                    }
+                    if (IsRecentlyModified(file))
+                    {
+                        issues.Add(new(file, "Recently modified", InUse: true));
                         categorySkipped++;
                         continue;
                     }
@@ -279,7 +285,7 @@ public sealed class WindowsCleanupService
                     categoryRemoved++;
                     categoryBytes += length;
                 }
-                catch (IOException) { issues.Add(new(file, "Locked or unavailable")); categorySkipped++; }
+                catch (IOException ex) { issues.Add(new(file, "Locked or unavailable", SafeDeletion.IsInUse(ex))); categorySkipped++; }
                 catch (UnauthorizedAccessException) { issues.Add(new(file, "Access denied (administrator may be required)")); categorySkipped++; }
                 progress?.Report(new CleanupProgress(category.Name, index + 1, files.Count, recovered));
             }
@@ -606,24 +612,8 @@ public sealed class WindowsCleanupService
     private static (long TotalSize, long ItemCount)? QueryRecycleBin()
     {
         if (!OperatingSystem.IsWindows()) return null;
-        long totalSize, itemCount;
-        int result;
-        // shellapi.h packs its structs to 1 byte on 32-bit Windows, so SHQUERYRBINFO
-        // is 20 bytes there and 24 on 64-bit. Passing the 64-bit layout on x86 made
-        // the call fail with E_INVALIDARG and the bin always read as empty.
-        if (IntPtr.Size == 4)
-        {
-            var info = new SHQueryRecycleBinInfo32 { Size = (uint)Marshal.SizeOf<SHQueryRecycleBinInfo32>() };
-            result = SHQueryRecycleBin32(null, ref info);
-            (totalSize, itemCount) = (info.TotalSize, info.ItemCount);
-        }
-        else
-        {
-            var info = new SHQueryRecycleBinInfo { Size = (uint)Marshal.SizeOf<SHQueryRecycleBinInfo>() };
-            result = SHQueryRecycleBin(null, ref info);
-            (totalSize, itemCount) = (info.TotalSize, info.ItemCount);
-        }
-        return result == 0 ? (totalSize, itemCount) : null;
+        var info = new SHQueryRecycleBinInfo { Size = (uint)Marshal.SizeOf<SHQueryRecycleBinInfo>() };
+        return SHQueryRecycleBin(null, ref info) == 0 ? (info.TotalSize, info.ItemCount) : null;
     }
 
     private static void EmptyRecycleBin()
@@ -706,17 +696,6 @@ public sealed class WindowsCleanupService
 
     [DllImport("Shell32.dll", CharSet = CharSet.Unicode)]
     private static extern int SHQueryRecycleBin(string? rootPath, ref SHQueryRecycleBinInfo info);
-
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
-    internal struct SHQueryRecycleBinInfo32
-    {
-        public uint Size;
-        public long TotalSize;
-        public long ItemCount;
-    }
-
-    [DllImport("Shell32.dll", CharSet = CharSet.Unicode, EntryPoint = "SHQueryRecycleBinW")]
-    private static extern int SHQueryRecycleBin32(string? rootPath, ref SHQueryRecycleBinInfo32 info);
 
     [DllImport("Shell32.dll", CharSet = CharSet.Unicode)] private static extern int SHEmptyRecycleBin(IntPtr hwnd, string? rootPath, uint flags);
 }
