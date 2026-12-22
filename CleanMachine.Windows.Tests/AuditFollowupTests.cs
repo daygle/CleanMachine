@@ -66,13 +66,13 @@ public sealed class AuditFollowupTests
         var path = Path.Combine(scratch.Root, "settings.json");
         var a = new AppSettings { ShowInTaskbar = false };
         var b = new AppSettings { CleanAtStartup = true };
-        await Task.WhenAll(a.SaveToAsync(path), b.SaveToAsync(path));
-        var restored = JsonSerializer.Deserialize<AppSettings>(await File.ReadAllTextAsync(path))!;
+        await Task.WhenAll(a.SaveToAsync(path, TestContext.Current.CancellationToken), b.SaveToAsync(path, TestContext.Current.CancellationToken));
+        var restored = JsonSerializer.Deserialize<AppSettings>(await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken))!;
         Assert.False(restored.ShowInTaskbar);
         Assert.True(restored.CleanAtStartup);
         a.CloseToTray = true;
-        await a.SaveToAsync(path);
-        restored = JsonSerializer.Deserialize<AppSettings>(await File.ReadAllTextAsync(path))!;
+        await a.SaveToAsync(path, TestContext.Current.CancellationToken);
+        restored = JsonSerializer.Deserialize<AppSettings>(await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken))!;
         Assert.True(restored.CleanAtStartup);
         Assert.True(restored.CloseToTray);
     }
@@ -83,16 +83,16 @@ public sealed class AuditFollowupTests
         using var scratch = new Scratch();
         var a = new ProcessGate("test", scratch.Root);
         var b = new ProcessGate("test", scratch.Root);
-        await a.WaitAsync();
+        await a.WaitAsync(TestContext.Current.CancellationToken);
         try
         {
             using var cts = new CancellationTokenSource(150);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => b.WaitAsync(cts.Token));
         }
         finally { a.Release(); }
-        await b.WaitAsync();
+        await b.WaitAsync(TestContext.Current.CancellationToken);
         b.Release();
-        await a.WaitAsync();
+        await a.WaitAsync(TestContext.Current.CancellationToken);
         a.Release();
     }
 
@@ -106,7 +106,7 @@ public sealed class AuditFollowupTests
     {
         using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("Windows Registry Editor Version 5.00\n\n" + body));
         await Assert.ThrowsAsync<InvalidDataException>(() => RegistryPayload.ValidateAsync(stream,
-            @"Software\Microsoft\Windows\CurrentVersion\Run"));
+            @"Software\Microsoft\Windows\CurrentVersion\Run", TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -117,7 +117,7 @@ public sealed class AuditFollowupTests
             "@=\"default\"\r\n\"App\"=\"C:\\\\Apps\\\\app.exe\"\r\n\"Count\"=dword:00000001\r\n" +
             "\"Blob\"=hex(2):01,02,\\\r\n  03,04\r\n";
         using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text));
-        await RegistryPayload.ValidateAsync(stream, @"Software\Microsoft\Windows\CurrentVersion\Run");
+        await RegistryPayload.ValidateAsync(stream, @"Software\Microsoft\Windows\CurrentVersion\Run", TestContext.Current.CancellationToken);
         Assert.Equal(0, stream.Position);
     }
 

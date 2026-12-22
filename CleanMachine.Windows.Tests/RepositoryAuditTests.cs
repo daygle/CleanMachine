@@ -42,9 +42,9 @@ public sealed class RepositoryAuditTests
         File.WriteAllText(top, "1");
         File.WriteAllText(deep, "22");
 
-        Assert.Equal(new[] { top, deep }.Order(), FileEnumeration.Files(scratch.Root).Order());
+        Assert.Equal(new[] { top, deep }.Order(), FileEnumeration.Files(scratch.Root, TestContext.Current.CancellationToken).Order());
         Assert.Equal(new[] { Path.GetDirectoryName(nested)!, nested }.Order(),
-            FileEnumeration.Directories(scratch.Root).Order());
+            FileEnumeration.Directories(scratch.Root, TestContext.Current.CancellationToken).Order());
     }
 
     [Fact]
@@ -55,7 +55,7 @@ public sealed class RepositoryAuditTests
             File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(scratch.Root, name)).FullName, "f"), "x");
 
         var seen = 0;
-        foreach (var file in FileEnumeration.Files(scratch.Root))
+        foreach (var file in FileEnumeration.Files(scratch.Root, TestContext.Current.CancellationToken))
         {
             seen++;
             foreach (var other in Directory.GetDirectories(scratch.Root))
@@ -73,9 +73,9 @@ public sealed class RepositoryAuditTests
         var deep = scratch.Root;
         for (var i = 0; i < 70; i++) deep = Path.Combine(deep, "d");
         Directory.CreateDirectory(deep);
-        Assert.Throws<IOException>(() => FileEnumeration.Files(scratch.Root).Count());
+        Assert.Throws<IOException>(() => FileEnumeration.Files(scratch.Root, TestContext.Current.CancellationToken).Count());
 
-        var item = AppCleanupService.SizeDirectory(scratch.Root, "Cache");
+        var item = AppCleanupService.SizeDirectory(scratch.Root, "Cache", TestContext.Current.CancellationToken);
 
         Assert.Equal(1, item.FileCount);
         Assert.Equal(5, item.Bytes);
@@ -165,15 +165,15 @@ public sealed class RepositoryAuditTests
         IReadOnlyList<RegistryBackup> backups = [];
         try
         {
-            var findings = await new CleanupService().ScanRegistrySafelyAsync();
+            var findings = await new CleanupService().ScanRegistrySafelyAsync(TestContext.Current.CancellationToken);
             var finding = Assert.Single(findings, f => f.Path == current);
             Assert.Equal("", finding.ValueName);
             Assert.True(RegistryCareService.IsCleanable(finding));
 
             var service = new RegistryCareService();
-            var review = await service.PrepareReviewAsync((RegistryFinding[])[finding]);
+            var review = await service.PrepareReviewAsync((RegistryFinding[])[finding], TestContext.Current.CancellationToken);
             backups = review.Backups;
-            var result = await service.CleanAsync(review);
+            var result = await service.CleanAsync(review, TestContext.Current.CancellationToken);
 
             Assert.Equal(1, result.Removed);
             using (var cleaned = root.OpenSubKey(current))
@@ -182,7 +182,7 @@ public sealed class RepositoryAuditTests
                 Assert.Null(cleaned!.GetValue(""));
             }
 
-            await RegistryCareService.RestoreBackupAsync(Assert.Single(backups));
+            await RegistryCareService.RestoreBackupAsync(Assert.Single(backups), TestContext.Current.CancellationToken);
             using var restored = root.OpenSubKey(current);
             Assert.Equal(missing, restored!.GetValue("") as string);
         }

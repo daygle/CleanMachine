@@ -31,14 +31,14 @@ public sealed class AuditRemediationTests
     {
         using var scratch = new AuditFollowupTests.Scratch();
         var path = Path.Combine(scratch.Root, "settings.json");
-        await File.WriteAllTextAsync(path, damaged);
+        await File.WriteAllTextAsync(path, damaged, TestContext.Current.CancellationToken);
 
         // LoadAsync reads such a file as defaults; the save has to be able to
         // replace it, or no setting could ever be saved again.
         var settings = new AppSettings { CloseToTray = true };
-        await settings.SaveToAsync(path);
+        await settings.SaveToAsync(path, TestContext.Current.CancellationToken);
 
-        var restored = JsonSerializer.Deserialize<AppSettings>(await File.ReadAllTextAsync(path))!;
+        var restored = JsonSerializer.Deserialize<AppSettings>(await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken))!;
         Assert.True(restored.CloseToTray);
     }
 
@@ -55,12 +55,12 @@ public sealed class AuditRemediationTests
         old["QuickCleanRegistryCategories"] = JsonNode.Parse("[\"Shell Cache\", \"MUI Cache\"]");
         old["Schedules"] = JsonNode.Parse(
             "[{\"Id\":\"s1\",\"WindowsCategoryIds\":[\"system-temp\",\"removed-windows-category\"],\"RegistryCategories\":[\"MUI Cache\"]}]");
-        await File.WriteAllTextAsync(path, old.ToJsonString());
+        await File.WriteAllTextAsync(path, old.ToJsonString(), TestContext.Current.CancellationToken);
 
         var settings = new AppSettings { CloseToTray = true };
-        await settings.SaveToAsync(path);
+        await settings.SaveToAsync(path, TestContext.Current.CancellationToken);
 
-        var saved = JsonNode.Parse(await File.ReadAllTextAsync(path))!.AsObject();
+        var saved = JsonNode.Parse(await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken))!.AsObject();
         Assert.Equal(new[] { "system-temp" }, Ids(saved, "EnabledCleanupCategories"));
         Assert.Equal(new[] { "Shell Cache" }, Ids(saved, "QuickCleanRegistryCategories"));
         var schedule = Assert.Single(saved["Schedules"]!.AsArray())!.AsObject();
@@ -133,7 +133,7 @@ public sealed class AuditRemediationTests
             var category = new CleanupCategory("test", "Test", "Test", "", CleanupRisk.Safe, true,
                 CleanupKind.Files, Path: root, Pattern: "*");
 
-            var (files, incomplete) = WindowsCleanupService.CollectCleanableFiles(category, null);
+            var (files, incomplete) = WindowsCleanupService.CollectCleanableFiles(category, null, TestContext.Current.CancellationToken);
 
             // Used to be all-or-nothing and silent; now the found files are kept
             // and the shortfall is said out loud.
@@ -159,7 +159,7 @@ public sealed class AuditRemediationTests
             var category = new CleanupCategory("test", "Test", "Test", "", CleanupRisk.Safe, true,
                 CleanupKind.Files, Path: root, Pattern: "*");
 
-            var (files, incomplete) = WindowsCleanupService.CollectCleanableFiles(category, null);
+            var (files, incomplete) = WindowsCleanupService.CollectCleanableFiles(category, null, TestContext.Current.CancellationToken);
 
             Assert.Equal(2, files.Count);
             Assert.Null(incomplete);

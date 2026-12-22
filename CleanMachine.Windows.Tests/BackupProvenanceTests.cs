@@ -136,7 +136,7 @@ public sealed class BackupProvenanceTests
             var backup = new RegistryBackup(planted, DateTimeOffset.UtcNow);
 
             var error = await Assert.ThrowsAsync<InvalidDataException>(
-                () => RegistryCareService.RestoreBackupAsync(backup));
+                () => RegistryCareService.RestoreBackupAsync(backup, TestContext.Current.CancellationToken));
 
             Assert.Contains("not a restore point CleanMachine created", error.Message, StringComparison.Ordinal);
         }
