@@ -26,3 +26,21 @@ artifacts/
 
 # Local CleanMachine state
 CleanMachine.Backups/
+
+# Secrets and private keys
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Build and test output
+.venv/
+venv/
+.pytest_cache/
+.coverage
+
+# Editor, system and log files
+.idea/
+.vscode/
+*.swp
+Thumbs.db
