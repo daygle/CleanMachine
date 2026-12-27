@@ -1,4 +1,4 @@
-name: Release Windows app
+name: Release Windows Application
 
 # The Microsoft Store is the only distribution channel (see RELEASE.md). This
 # workflow therefore builds exactly one artifact: the .msixupload that Partner
