@@ -22,8 +22,13 @@ updates:
   # cannot change what runs in CI. Dependabot understands that form and updates
   # both the SHA and the trailing "# vX.Y" comment, so pinning does not turn
   # into drift nobody maintains.
+  #
+  # There is no solution file at the repository root, so the NuGet entry names
+  # the project folders themselves; "/" holds no project for it to read.
   - package-ecosystem: "nuget"
-    directory: "/"
+    directories:
+      - "/CleanMachine.Windows"
+      - "/CleanMachine.Windows.Tests"
     schedule:
       interval: "weekly"
       day: "monday"
