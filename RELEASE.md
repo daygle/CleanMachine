@@ -4,7 +4,7 @@ CleanMachine is distributed **only through the Microsoft Store**. There is no
 self-signed sideload package, no `.exe` installer and no in-app updater - the
 Store installs, updates and signs the app.
 
-The submission package is built by the [`Release Windows app`](.github/workflows/release-windows.yml)
+The submission package is built by the [`Release Windows Application`](.github/workflows/release-windows.yml)
 workflow, which triggers on pushed tags matching `v*.*.*` (e.g. `v1.0.6`). The
 tag is the single source of truth for the version: the workflow stamps the
 `Package.appxmanifest` identity version and `app.manifest` assembly version from it.
