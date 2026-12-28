@@ -77,9 +77,12 @@ public sealed partial class RegistryCarePage : Page
         catch { /* remembering the selection is best-effort */ }
     }
 
-    /// <summary>Updates the detail card from the left list after a tick changes.</summary>
+    /// <summary>Updates the detail card from the left list after a tick changes.
+    /// Skipped inside a bulk change, which refreshes the card once at the end: each
+    /// refresh walks every finding, so one per box would stall the UI thread.</summary>
     private void SyncDetailBoxes()
     {
+        if (_bulkSelectionChange || _applyingDefaults) return;
         foreach (var sync in _detailBoxSync) sync();
         _refreshCategoryDetail?.Invoke();
     }
@@ -230,6 +233,7 @@ public sealed partial class RegistryCarePage : Page
                 box.IsChecked = value;
         }
         finally { _bulkSelectionChange = false; }
+        SyncDetailBoxes();
         try { await _settings.SaveAsync(); }
         catch { /* remembering the selection is best-effort */ }
     }
@@ -252,6 +256,7 @@ public sealed partial class RegistryCarePage : Page
                 box.IsChecked = DefaultIsChecked(finding, RegistryCareService.IsCleanable(finding));
         }
         finally { _applyingDefaults = false; }
+        SyncDetailBoxes();
         try { await _settings.SaveAsync(); }
         catch { /* remembering the mode is best-effort */ }
     }
@@ -369,11 +374,11 @@ public sealed partial class RegistryCarePage : Page
         DetailSubHeadline.Text = "Click a finding to see its registry location.";
 
         var eligible = findings.Count(RegistryCareService.IsCleanable);
+        // Match by reference: only the boxes for these exact findings count.
+        var shown = new HashSet<RegistryFinding>(findings, ReferenceEqualityComparer.Instance);
         void UpdateChips()
         {
-            // Match by reference: only the boxes for these exact findings count.
-            var selected = _findingBoxes.Count(x => x.Box.IsChecked == true
-                && findings.Any(f => ReferenceEquals(f, x.Finding)));
+            var selected = _findingBoxes.Count(x => shown.Contains(x.Finding) && x.Box.IsChecked == true);
             SetChips("ELIGIBLE", eligible.ToString(), "SELECTED", selected.ToString(), "TOTAL", findings.Count.ToString());
         }
         UpdateChips();
@@ -674,12 +679,14 @@ public sealed partial class RegistryCarePage : Page
 
     private async void Restore_Click(object sender, RoutedEventArgs e)
     {
-        if (_lastBackups.Count == 0) { StatusText.Text = "No backup available to restore."; return; }
+        // Captured: a scan started while the restore runs clears _lastBackups.
+        var backups = _lastBackups;
+        if (backups.Count == 0) { StatusText.Text = "No backup available to restore."; return; }
 
         var confirm = new ContentDialog
         {
             Title = "Restore registry backups?",
-            Content = $"This will re-import {_lastBackups.Count} backup file(s) from {_lastBackups[0].CreatedAt.ToLocalTime():g}. Continue?",
+            Content = $"This will re-import {backups.Count} backup file(s) from {backups[0].CreatedAt.ToLocalTime():g}. Continue?",
             PrimaryButtonText = "Restore",
             CloseButtonText = "Cancel",
             XamlRoot = XamlRoot
@@ -690,14 +697,14 @@ public sealed partial class RegistryCarePage : Page
         {
             var restored = 0;
             var failures = new List<string>();
-            foreach (var backup in _lastBackups)
+            foreach (var backup in backups)
             {
                 try { await RegistryCareService.RestoreBackupAsync(backup); restored++; }
                 catch (Exception ex) { failures.Add($"{Path.GetFileName(backup.FilePath)}: {ex.Message}"); }
             }
             StatusText.Text = failures.Count == 0
                 ? $"All {restored} registry backup(s) restored successfully."
-                : $"Restored {restored} of {_lastBackups.Count}. Failures: {string.Join("; ", failures)}";
+                : $"Restored {restored} of {backups.Count}. Failures: {string.Join("; ", failures)}";
         }
         catch (Exception ex) { StatusText.Text = $"Restore failed: {ex.Message}"; }
     }

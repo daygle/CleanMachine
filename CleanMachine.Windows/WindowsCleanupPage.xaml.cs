@@ -218,7 +218,6 @@ public sealed partial class WindowsCleanupPage : Page
         DetailHeadline.Text = "Scanning...";
         DetailSubHeadline.Text = "Step 1 of 2: Measuring the selected cleanup categories. Nothing is being removed.";
         _lastPreview = null;
-        var completed = false;
         _cancel = new CancellationTokenSource();
         try
         {
@@ -229,9 +228,10 @@ public sealed partial class WindowsCleanupPage : Page
             var (items, preview) = await Task.Run(
                 () => _service.ScanAndPreview(enabled, _settings.ExcludedPaths, token: token), token);
 
-            _lastPreview = preview;
+            // The category list stays usable during a re-scan, so keep the preview only
+            // if it still describes the ticked categories; Clean rebuilds it otherwise.
+            _lastPreview = EnabledCategories().SequenceEqual(enabled) ? preview : null;
             _lastScan = items;
-            completed = true;
             BuildCategoryList();
 
             RenderSummary();
@@ -241,8 +241,9 @@ public sealed partial class WindowsCleanupPage : Page
         finally
         {
             AnalyzeButton.IsEnabled = true;
-            // A failed or cancelled scan leaves no fresh result to clean from.
-            CleanButton.IsEnabled = completed;
+            // After a cancelled or failed re-scan the previous list is still shown, and
+            // Clean rebuilds its preview from scratch, so it stays available.
+            CleanButton.IsEnabled = _lastScan.Count > 0;
             CancelButton.IsEnabled = false;
             Progress.Visibility = Visibility.Collapsed;
             _cancel?.Dispose();

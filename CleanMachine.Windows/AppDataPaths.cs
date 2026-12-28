@@ -66,6 +66,19 @@ internal static class AppDataPaths
         return index >= 0 ? localAppData[..index] : localAppData;
     }
 
+    /// <summary>Whether uninstalling the app deletes <paramref name="root"/>. For a
+    /// packaged install that is true of both %LOCALAPPDATA% locations: even the
+    /// literal path is redirected into the package folder (see the type summary),
+    /// and the two paths are often the same string. An unpackaged run has no
+    /// package folder, so nothing is deleted with it.</summary>
+    internal static bool IsDeletedWithPackage(string root, bool packaged)
+    {
+        if (!packaged) return false;
+        var normalized = root.TrimEnd('\\');
+        return normalized.Equals(PackageLocalRoot.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)
+            || normalized.Equals(RealRoot.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>Copies any data from legacy roots to the durable folder.
     /// Existing destination files are preserved. Completion is explicit: partial
     /// copies never get a success marker, so the next launch retries them.</summary>

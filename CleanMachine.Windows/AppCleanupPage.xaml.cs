@@ -151,6 +151,7 @@ public sealed partial class AppCleanupPage : Page
                 entry.Box.IsChecked = value;
         }
         finally { _bulkSelectionChange = false; }
+        SyncDetailBoxes();
         await SaveSelectionAsync();
     }
 
@@ -164,9 +165,11 @@ public sealed partial class AppCleanupPage : Page
         await SaveSelectionAsync();
     }
 
-    /// <summary>Updates the detail card from the left list after a tick changes.</summary>
+    /// <summary>Updates the detail card from the left list after a tick changes.
+    /// Skipped inside a bulk change, which refreshes the card once at the end.</summary>
     private void SyncDetailBoxes()
     {
+        if (_bulkSelectionChange) return;
         foreach (var sync in _detailBoxSync) sync();
         _refreshAppDetail?.Invoke();
     }
