@@ -509,7 +509,14 @@ public sealed class AppSettings
                     // a stale page must not turn unrelated values into local edits.
                     _baseline = snapshot;
                 }
-                finally { if (File.Exists(temp)) File.Delete(temp); }
+                finally
+                {
+                    // A failed or interrupted write must not leave a stray temp file;
+                    // ignore cleanup errors so the real save failure is not hidden.
+                    try { if (File.Exists(temp)) File.Delete(temp); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
             }
             finally { SaveGate.Release(); }
         }

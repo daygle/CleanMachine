@@ -1,4 +1,5 @@
 using Microsoft.Win32;
+using System.ComponentModel;
 using System.Diagnostics;
 
 namespace CleanMachine.Windows;
@@ -271,12 +272,12 @@ public sealed class RegistryCareService
             // thread.
             backups = await Task.Run(() => CreateBackupsAsync(safe, token), token);
         }
-        catch (InvalidOperationException ex)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or Win32Exception)
         {
             // Best-effort: if we cannot back up (fresh profile, no permissions,
-            // reg.exe unavailable), surface an empty review so the caller can
-            // refuse to clean without a restore point - but keep the reason so
-            // the refusal is diagnosable instead of a silent generic message.
+            // reg.exe unavailable, disk error), surface an empty review so the
+            // caller refuses to clean without a restore point - but keep the reason
+            // so the refusal is diagnosable instead of a generic "failed" message.
             backups = [];
             backupFailure = ex.Message;
         }

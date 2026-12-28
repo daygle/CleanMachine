@@ -69,16 +69,18 @@ public sealed partial class SettingsPage : Page
     private void Setting_LostFocus(object sender, RoutedEventArgs e) { if (!_loading) _ = PersistAsync(); }
 
     /// <summary>Reads every control into settings, persists, and applies side
-    /// effects. Called on any change (instant save) and by Restore Defaults.</summary>
-    private async Task PersistAsync()
+    /// effects. Called on any change (instant save) and by Restore Defaults.
+    /// Returns false when the settings file could not be written.</summary>
+    private async Task<bool> PersistAsync()
     {
-        try { await PersistCoreAsync(); }
+        try { await PersistCoreAsync(); return true; }
         // InvalidDataException: an oversized settings.json is refused rather than
         // overwritten. Without it here the failure escaped this fire-and-forget
         // task unobserved and the page simply never said it had not saved.
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             StatusText.Text = $"Settings could not be saved: {ex.Message}";
+            return false;
         }
     }
 
@@ -127,8 +129,9 @@ public sealed partial class SettingsPage : Page
         ExclusionsBox.Text = "";
         _loading = false;
 
-        await PersistAsync();
-        StatusText.Text = "Defaults restored.";
+        // Only claim success when the defaults were actually written; a failed save
+        // leaves its error message in StatusText.
+        if (await PersistAsync()) StatusText.Text = "Defaults restored.";
     }
 
     /// <summary>MSIX uninstall flow: confirm, ask about the data folder (keeping

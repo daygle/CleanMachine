@@ -15,6 +15,13 @@ public sealed partial class AppCleanupPage : Page
     // Set when rendering adopted a remembered tick stored under the old
     // position-based key, so the list render can persist the migration once.
     private bool _selectionMigrated;
+    // Suppresses the per-box save while Select All applies one change to many boxes;
+    // the handler then saves once.
+    private bool _bulkSelectionChange;
+    // Keeps the right-hand app card (mirror checkboxes and live chip counts) in step
+    // with the left list; cleared whenever the detail card is not an app view.
+    private readonly List<Action> _detailBoxSync = [];
+    private Action? _refreshAppDetail;
 
     public AppCleanupPage()
     {
@@ -41,6 +48,7 @@ public sealed partial class AppCleanupPage : Page
         StatusText.Text = "Scanning installed applications and measuring temporary files...";
         AppListPanel.Children.Clear();
         _itemBoxes.Clear();
+        ClearDetailSync();
         try
         {
             _lastScans = await _service.ScanAllAsync();
@@ -131,12 +139,19 @@ public sealed partial class AppCleanupPage : Page
         RenderAppList(installed);
     }
 
-    /// <summary>Ticks or clears every item box currently shown (all apps, all items).</summary>
-    private void SelectAll_Changed(object sender, RoutedEventArgs e)
+    /// <summary>Ticks or clears every item box currently shown (all apps, all items),
+    /// then saves the resulting selection once.</summary>
+    private async void SelectAll_Changed(object sender, RoutedEventArgs e)
     {
         var value = SelectAllCheck.IsChecked == true;
-        foreach (var entry in _itemBoxes)
-            entry.Box.IsChecked = value;
+        _bulkSelectionChange = true;
+        try
+        {
+            foreach (var entry in _itemBoxes)
+                entry.Box.IsChecked = value;
+        }
+        finally { _bulkSelectionChange = false; }
+        await SaveSelectionAsync();
     }
 
     /// <summary>Persists one item's tick so an untick survives navigation and
@@ -145,7 +160,22 @@ public sealed partial class AppCleanupPage : Page
     private async void RememberSelection(string key, bool value)
     {
         _settings.AppCleanupSelection[key] = value;
+        if (_bulkSelectionChange) return;
         await SaveSelectionAsync();
+    }
+
+    /// <summary>Updates the detail card from the left list after a tick changes.</summary>
+    private void SyncDetailBoxes()
+    {
+        foreach (var sync in _detailBoxSync) sync();
+        _refreshAppDetail?.Invoke();
+    }
+
+    /// <summary>Detaches live detail-card callbacks before that card's controls are replaced.</summary>
+    private void ClearDetailSync()
+    {
+        _detailBoxSync.Clear();
+        _refreshAppDetail = null;
     }
 
     private async Task SaveSelectionAsync()
@@ -250,8 +280,8 @@ public sealed partial class AppCleanupPage : Page
                 VerticalAlignment = VerticalAlignment.Center,
                 Tag = (scan.Id, i)
             };
-            box.Checked += (_, _) => RememberSelection(key, true);
-            box.Unchecked += (_, _) => RememberSelection(key, false);
+            box.Checked += (_, _) => { RememberSelection(key, true); SyncDetailBoxes(); };
+            box.Unchecked += (_, _) => { RememberSelection(key, false); SyncDetailBoxes(); };
             _itemBoxes.Add((scan.Id, i, box));
 
             var detailsButton = new Button
@@ -285,6 +315,20 @@ public sealed partial class AppCleanupPage : Page
         return expander;
     }
 
+    /// <summary>Updates the app detail's "TO CLEAN" chips from the ticked items only.</summary>
+    private void UpdateAppChips(AppScan scan)
+    {
+        var selected = _itemBoxes
+            .Where(x => x.AppId == scan.Id && x.Box.IsChecked == true)
+            .Select(x => x.ItemIndex)
+            .Where(i => i >= 0 && i < scan.Items.Count)
+            .Distinct()
+            .ToArray();
+        SetChips(WindowsCleanupPage.FormatBytes(selected.Sum(i => scan.Items[i].Bytes)),
+            selected.Sum(i => scan.Items[i].FileCount).ToString("N0"),
+            selected.Length.ToString());
+    }
+
     /// <summary>App-level detail: a summary header with live selection totals,
     /// then one framed card per cleanable item. The checkbox mirrors the app
     /// card's box in _itemBoxes, so the card stays the single source of truth.</summary>
@@ -292,6 +336,7 @@ public sealed partial class AppCleanupPage : Page
     {
         ++_detailGeneration;
         _detailContext = scan;
+        ClearDetailSync();
         DetailBackButton.Visibility = Visibility.Collapsed;
         DetailGroupBadge.Visibility = Visibility.Visible;
         DetailGroupBadgeText.Text = scan.Group;
@@ -312,9 +357,7 @@ public sealed partial class AppCleanupPage : Page
         }
 
         SetChipLabels("TO CLEAN", "FILES", "ITEMS");
-        SetChips(WindowsCleanupPage.FormatBytes(scan.Items.Sum(i => i.Bytes)),
-            scan.Items.Sum(i => i.FileCount).ToString("N0"),
-            scan.Items.Count.ToString());
+        UpdateAppChips(scan);
 
         foreach (var (item, index) in scan.Items.Select((item, index) => (item, index)))
         {
@@ -336,6 +379,14 @@ public sealed partial class AppCleanupPage : Page
             };
             box.Checked += (_, _) => { if (cardBox is not null) cardBox.IsChecked = true; };
             box.Unchecked += (_, _) => { if (cardBox is not null) cardBox.IsChecked = false; };
+            // Keep the mirror in step when the left box changes (Select All, filter).
+            void SyncMirror()
+            {
+                if (cardBox is null) return;
+                var wanted = cardBox.IsChecked == true;
+                if (box.IsChecked != wanted) box.IsChecked = wanted;
+            }
+            _detailBoxSync.Add(SyncMirror);
             Grid.SetColumn(box, 0);
             row.Children.Add(box);
 
@@ -406,6 +457,7 @@ public sealed partial class AppCleanupPage : Page
                 Child = row
             });
         }
+        _refreshAppDetail = () => UpdateAppChips(scan);
     }
 
     // Bumped whenever the detail card changes, so a slow file listing for a view
@@ -421,6 +473,7 @@ public sealed partial class AppCleanupPage : Page
 
         var generation = ++_detailGeneration;
         _detailContext = scan;
+        ClearDetailSync();
         DetailBackButton.Visibility = Visibility.Visible;
         DetailGroupBadge.Visibility = Visibility.Collapsed;
         // Avoid a redundant "Activity History - Activity history" when the app has a
@@ -537,6 +590,7 @@ public sealed partial class AppCleanupPage : Page
     /// <summary>Reset state for the right card before any app is selected.</summary>
     private void ShowDetailPlaceholder()
     {
+        ClearDetailSync();
         DetailHeadline.Text = "Application details";
         DetailSubHeadline.Text = "Pick an application on the left to review what can be freed.";
         DetailGroupBadge.Visibility = Visibility.Collapsed;
@@ -573,6 +627,7 @@ public sealed partial class AppCleanupPage : Page
             .ToArray();
 
         DetailPanel.Children.Clear();
+        ClearDetailSync();
         DetailBackButton.Visibility = Visibility.Collapsed;
         DetailGroupBadge.Visibility = Visibility.Collapsed;
         DetailHeadline.Text = "Cleaning complete";
@@ -735,7 +790,7 @@ public sealed partial class AppCleanupPage : Page
         }
         finally
         {
-            CleanButton.IsEnabled = true;
+            CleanButton.IsEnabled = _itemBoxes.Count > 0;
             ScanButton.IsEnabled = true;
             Progress.IsIndeterminate = false;
             Progress.Visibility = Visibility.Collapsed;

@@ -15,6 +15,9 @@ public sealed partial class WindowsCleanupPage : Page
     // Suppresses the Auto-Select All handler while the switch is being restored
     // from settings, so loading does not immediately write the file back.
     private bool _ready;
+    // Suppresses the per-box save while Select All applies one change to many boxes;
+    // the handler then saves once.
+    private bool _bulkSelectionChange;
     private CancellationTokenSource? _cancel;
     private CleanupPreview? _lastPreview;
     private IReadOnlyList<CleanupItem> _lastScan = [];
@@ -107,12 +110,22 @@ public sealed partial class WindowsCleanupPage : Page
 
     /// <summary>Ticks or clears every category currently shown, including the ones
     /// with nothing to clean - leaving those behind made "Select All Shown" look like it
-    /// had not worked. Each box's own handler persists the change.</summary>
-    private void SelectAll_Changed(object sender, RoutedEventArgs e)
+    /// had not worked. One save follows the loop instead of one per box.</summary>
+    private async void SelectAll_Changed(object sender, RoutedEventArgs e)
     {
         var value = SelectAllCheck.IsChecked == true;
-        foreach (var box in CategoryPanel.Children.OfType<CheckBox>())
-            box.IsChecked = value;
+        _bulkSelectionChange = true;
+        try
+        {
+            foreach (var box in CategoryPanel.Children.OfType<CheckBox>())
+                box.IsChecked = value;
+        }
+        finally { _bulkSelectionChange = false; }
+        try { await SaveSettingsAsync(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            StatusText.Text = $"Settings could not be saved: {ex.Message}";
+        }
     }
 
     /// <summary>Sticky "select everything" mode. Rather than writing every category
@@ -125,6 +138,9 @@ public sealed partial class WindowsCleanupPage : Page
     {
         if (!_ready) return;
         _settings.AutoSelectAllCategories = AutoSelectAllCheck.IsChecked == true;
+        // The cached preview was built from the old enabled set; drop it so the
+        // confirmation dialog can never describe categories that are no longer chosen.
+        _lastPreview = null;
         _ = SaveSettingsAsync();
         BuildCategoryList();
     }
@@ -168,6 +184,7 @@ public sealed partial class WindowsCleanupPage : Page
             _settings.EnabledCleanupCategories.Remove(category.Id);
             _settings.DisabledCleanupCategories.Add(category.Id);
         }
+        if (_bulkSelectionChange) return;
         _ = SaveSettingsAsync();
     }
 
@@ -200,6 +217,8 @@ public sealed partial class WindowsCleanupPage : Page
         DetailGroupBadge.Visibility = Visibility.Collapsed;
         DetailHeadline.Text = "Scanning...";
         DetailSubHeadline.Text = "Step 1 of 2: Measuring the selected cleanup categories. Nothing is being removed.";
+        _lastPreview = null;
+        var completed = false;
         _cancel = new CancellationTokenSource();
         try
         {
@@ -212,6 +231,7 @@ public sealed partial class WindowsCleanupPage : Page
 
             _lastPreview = preview;
             _lastScan = items;
+            completed = true;
             BuildCategoryList();
 
             RenderSummary();
@@ -221,7 +241,8 @@ public sealed partial class WindowsCleanupPage : Page
         finally
         {
             AnalyzeButton.IsEnabled = true;
-            CleanButton.IsEnabled = true;
+            // A failed or cancelled scan leaves no fresh result to clean from.
+            CleanButton.IsEnabled = completed;
             CancelButton.IsEnabled = false;
             Progress.Visibility = Visibility.Collapsed;
             _cancel?.Dispose();
@@ -495,9 +516,13 @@ public sealed partial class WindowsCleanupPage : Page
         catch (Exception ex) { StatusText.Text = ex.Message; return; }
         finally
         {
-            if (!confirmed) { AnalyzeButton.IsEnabled = true; CleanButton.IsEnabled = true; }
+            if (!confirmed) { AnalyzeButton.IsEnabled = true; CleanButton.IsEnabled = _lastScan.Count > 0; }
         }
 
+        // The preview is spent once cleaning starts: the selection it describes may
+        // be partly gone after a failure or cancellation, so the next clean builds a
+        // fresh one.
+        _lastPreview = null;
         CancelButton.IsEnabled = true;
         ++_reportGeneration;
         Progress.Visibility = Visibility.Visible;
@@ -528,7 +553,6 @@ public sealed partial class WindowsCleanupPage : Page
             DetailHeadline.Text = "Cleaning complete";
             DetailSubHeadline.Text = "The cleanup finished. Review the removed and skipped totals below.";
             await RecordManualCleanupAsync(result);
-            _lastPreview = null;
             StatusText.Text =
                 $"{result.Result.ItemsRemoved:N0} items removed, {FormatBytes(result.Result.BytesRecovered)} recovered, {result.Skipped.Count:N0} skipped.";
             SetChipLabels("REMOVED", "SKIPPED");
@@ -573,7 +597,7 @@ public sealed partial class WindowsCleanupPage : Page
         finally
         {
             AnalyzeButton.IsEnabled = true;
-            CleanButton.IsEnabled = true;
+            CleanButton.IsEnabled = _lastScan.Count > 0;
             CancelButton.IsEnabled = false;
             _cancel?.Dispose();
             _cancel = null;

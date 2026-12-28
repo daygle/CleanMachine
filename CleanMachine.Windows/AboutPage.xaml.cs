@@ -24,11 +24,11 @@ public sealed partial class AboutPage : Page
     }
 
     /// <summary>Shows where the user's settings, statistics and history actually
-    /// live, and whether that folder survives an uninstall. Under MSIX both
-    /// %LOCALAPPDATA% locations are inside (or redirected into) the package
-    /// folder, which Windows deletes on removal - so saying "keep my data" is
-    /// only honest when the data is somewhere else. Surfacing the path makes
-    /// that checkable instead of something the user has to take on trust.</summary>
+    /// live, and whether that folder survives an uninstall. Only the package-local
+    /// %LOCALAPPDATA% folder is inside the package (Windows deletes it on removal);
+    /// the durable profile folder and the non-package %LOCALAPPDATA% folder used by
+    /// unpackaged runs are outside it. Surfacing the path makes the uninstall
+    /// warning checkable instead of something the user has to take on trust.</summary>
     private void DescribeDataFolder()
     {
         var root = AppDataPaths.Root;
@@ -56,11 +56,14 @@ public sealed partial class AboutPage : Page
 
     private static bool IsInsideThePackageFolder(string root)
     {
-        var normalized = root.TrimEnd('\\');
-        foreach (var legacy in new[] { AppDataPaths.PackageLocalRoot, AppDataPaths.RealRoot })
-            if (normalized.Equals(legacy.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
-                return true;
-        return false;
+        // Only the package-local folder is inside the package. RealRoot is the
+        // literal %LOCALAPPDATA%\CleanMachine folder - a legacy fallback under MSIX
+        // and the data root of unpackaged runs - so Windows leaves it alone on
+        // uninstall. In an unpackaged run the two paths coincide and no package
+        // folder exists at all.
+        var packageLocal = AppDataPaths.PackageLocalRoot.TrimEnd('\\');
+        if (packageLocal.Equals(AppDataPaths.RealRoot.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return false;
+        return root.TrimEnd('\\').Equals(packageLocal, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The version shown in Settings > About, i.e. the one the user can

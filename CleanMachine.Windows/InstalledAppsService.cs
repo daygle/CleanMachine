@@ -1,6 +1,7 @@
 using Microsoft.Win32;
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Globalization;
 
 namespace CleanMachine.Windows;
 
@@ -166,7 +167,7 @@ public sealed class InstalledAppsService
     {
         // Strip trailing GUIDs like "App_{GUID}"
         var braceStart = name.LastIndexOf('{');
-        if (braceStart > 0 && name.TrimEnd().EndsWith("}"))
+        if (braceStart > 0 && name.TrimEnd().EndsWith('}'))
         {
             var trimmed = name[..braceStart].TrimEnd('_', ' ');
             if (trimmed.Length > 0) return trimmed;
@@ -225,12 +226,12 @@ public sealed class InstalledAppsService
     private static string FormatInstallDate(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return "";
-        // Registry stores as "yyyyMMdd"
-        if (raw.Length == 8 && int.TryParse(raw, out _))
+        // Registry stores as "yyyyMMdd" (Gregorian, regardless of the user's calendar).
+        if (raw.Length == 8 && int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out _))
         {
-            if (DateTime.TryParseExact(raw, "yyyyMMdd", null,
-                System.Globalization.DateTimeStyles.None, out var date))
-                return date.ToString("yyyy-MM-dd");
+            if (DateTime.TryParseExact(raw, "yyyyMMdd", CultureInfo.InvariantCulture,
+                DateTimeStyles.None, out var date))
+                return date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         }
         return raw;
     }
