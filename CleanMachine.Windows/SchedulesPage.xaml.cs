@@ -239,7 +239,7 @@ public sealed partial class SchedulesPage : Page
                 var k when k.StartsWith("browser:") => schedule.CleanBrowserCache
                     && (schedule.BrowserIds is { } chosen
                         ? chosen.Contains(k[8..], StringComparer.OrdinalIgnoreCase)
-                        : _settings.ProtectedBrowsers.Contains(k[8..])),
+                        : IsLegacyDefaultBrowser(k[8..])),
                 var k when k.StartsWith("app:") => schedule.CleanAppTempFiles
                     && (schedule.AppIds?.Contains(k[4..], StringComparer.OrdinalIgnoreCase) ?? true),
                 var k when k.StartsWith("win:") => schedule.WindowsCategoryIds.Contains(k[4..], StringComparer.OrdinalIgnoreCase),
@@ -305,13 +305,22 @@ public sealed partial class SchedulesPage : Page
             return;
         }
 
+        var browserIds = TickedIds("browser:");
+        var appIds = TickedIds("app:");
+        // A legacy schedule has null browser/app lists, which mean "the default
+        // browsers" and "every detected app" forever - not a snapshot of what was
+        // installed when it was last edited. Keep null while the ticks still match
+        // what was shown; write an explicit list only when the user changes them.
+        var keepLegacyBrowsers = _current.CleanBrowserCache && _current.BrowserIds is null
+            && browserIds.ToHashSet(StringComparer.OrdinalIgnoreCase)
+                .SetEquals(ShownIds("browser:").Where(IsLegacyDefaultBrowser));
+        var keepLegacyApps = _current.CleanAppTempFiles && _current.AppIds is null
+            && appIds.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(ShownIds("app:"));
         // Ticks for browsers/apps not installed right now are kept, so reinstalling
         // one brings the choice back.
-        var browserIds = TickedIds("browser:");
-        if (_current.CleanBrowserCache && _current.BrowserIds is { } previousBrowsers)
+        if (!keepLegacyBrowsers && _current.CleanBrowserCache && _current.BrowserIds is { } previousBrowsers)
             browserIds.AddRange(previousBrowsers.Where(id => !IsShown("browser:", id) && !browserIds.Contains(id, StringComparer.OrdinalIgnoreCase)));
-        var appIds = TickedIds("app:");
-        if (_current.CleanAppTempFiles && _current.AppIds is { } previousApps)
+        if (!keepLegacyApps && _current.CleanAppTempFiles && _current.AppIds is { } previousApps)
             appIds.AddRange(previousApps.Where(id => !IsShown("app:", id) && !appIds.Contains(id, StringComparer.OrdinalIgnoreCase)));
 
         var schedule = new CleanupSchedule
@@ -326,10 +335,10 @@ public sealed partial class SchedulesPage : Page
             DayOfMonth = double.IsNaN(DayOfMonthBox.Value) ? 1 : (int)Math.Clamp(DayOfMonthBox.Value, 1, 31),
             AfterClean = (ScheduleAction)Math.Max(0, AfterCombo.SelectedIndex),
             WakeToRun = WakeCheck.IsChecked == true && TriggerCombo.SelectedIndex != (int)ScheduleTrigger.AtLogon,
-            CleanBrowserCache = browserIds.Count > 0,
-            BrowserIds = browserIds,
-            CleanAppTempFiles = appIds.Count > 0,
-            AppIds = appIds,
+            CleanBrowserCache = keepLegacyBrowsers || browserIds.Count > 0,
+            BrowserIds = keepLegacyBrowsers ? null : browserIds,
+            CleanAppTempFiles = keepLegacyApps || appIds.Count > 0,
+            AppIds = keepLegacyApps ? null : appIds,
             WindowsCategoryIds = _itemBoxes.Where(b => b.Key.StartsWith("win:") && b.Box.IsChecked == true).Select(b => b.Key[4..]).ToList(),
             RegistryCategories = _itemBoxes.Where(b => b.Key.StartsWith("reg:") && b.Box.IsChecked == true).Select(b => b.Key[4..]).ToList()
         };
@@ -415,6 +424,18 @@ public sealed partial class SchedulesPage : Page
 
     private bool IsShown(string prefix, string id)
         => _itemBoxes.Any(b => b.Key.Equals(prefix + id, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Whether an id is one of the default browsers a legacy schedule
+    /// (null BrowserIds) cleaned, matched case-insensitively.</summary>
+    private bool IsLegacyDefaultBrowser(string id)
+        => _settings.ProtectedBrowsers.Any(protectedId => protectedId.Equals(id, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The ids of every tick box currently shown for one item prefix.</summary>
+    private HashSet<string> ShownIds(string prefix)
+        => _itemBoxes
+            .Where(b => b.Key.StartsWith(prefix, StringComparison.Ordinal))
+            .Select(b => b.Key[prefix.Length..])
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     private async void Delete_Click(object sender, RoutedEventArgs e)
     {

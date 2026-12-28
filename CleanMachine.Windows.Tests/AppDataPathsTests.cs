@@ -41,6 +41,20 @@ public sealed class AppDataPathsTests
         Assert.DoesNotContain(localAppData, AppDataPaths.ProfileRoot, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>The About page tells the user whether an uninstall deletes their
+    /// data. A packaged install that fell back to %LOCALAPPDATA% loses it (the path
+    /// is redirected into the package); an unpackaged run at the same path does not.</summary>
+    [Fact]
+    public void OnlyAPackagedInstallLosesLocalAppDataOnUninstall()
+    {
+        foreach (var root in new[] { AppDataPaths.PackageLocalRoot, AppDataPaths.RealRoot, AppDataPaths.RealRoot + "\\" })
+        {
+            Assert.True(AppDataPaths.IsDeletedWithPackage(root, packaged: true));
+            Assert.False(AppDataPaths.IsDeletedWithPackage(root, packaged: false));
+        }
+        Assert.False(AppDataPaths.IsDeletedWithPackage(AppDataPaths.ProfileRoot, packaged: true));
+    }
+
     [Fact]
     public void MigrationCopiesPackageDataToTheDurableFolder()
     {

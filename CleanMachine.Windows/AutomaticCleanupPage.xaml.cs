@@ -138,19 +138,22 @@ public sealed partial class AutomaticCleanupPage : Page
         await SaveAndApplyAsync();
     }
 
-    private void ApplyMonitor(string id, CheckBox enabled, ComboBox action)
+    private void ApplyMonitor(string id, CheckBox enabled, ComboBox actionBox)
     {
+        var action = FromComboIndex(actionBox.SelectedIndex);
         var monitor = _settings.FindBrowserMonitor(id);
         if (monitor is null)
         {
-            // Not saved yet (a browser this page did not list before): only start
-            // tracking it once the user actually turns it on.
-            if (enabled.IsChecked != true) return;
+            // Not saved yet (a browser this page did not list before): start tracking
+            // it once the user turns it on OR picks a non-default action, so a choice
+            // made before ticking the box is not lost. An untouched row stays out of
+            // the saved settings.
+            if (enabled.IsChecked != true && action == ExitAction.CleanAndNotify) return;
             monitor = new BrowserMonitorSetting { Browser = id };
             _settings.BrowserMonitors.Add(monitor);
         }
         monitor.Enabled = enabled.IsChecked == true;
-        monitor.AfterExit = FromComboIndex(action.SelectedIndex);
+        monitor.AfterExit = action;
     }
 
     private void UpdateExitItemsButton(Button button, string browser)
@@ -175,14 +178,9 @@ public sealed partial class AutomaticCleanupPage : Page
         var browserDefinition = BrowserCatalog.Find(browser);
         if (browserDefinition is null) return;
         // A browser with no saved monitor yet can still have its items chosen; the
-        // monitor is created switched off, so choosing items alone cleans nothing.
+        // monitor is only created (switched off, so choosing items alone cleans
+        // nothing) after the picker is confirmed, so cancelling leaves no trace.
         var monitor = _settings.FindBrowserMonitor(browser);
-        if (monitor is null)
-        {
-            monitor = new BrowserMonitorSetting { Browser = browser, Enabled = false };
-            _settings.BrowserMonitors.Add(monitor);
-        }
-
         var effective = _settings.EffectiveExitItems(browser);
         var items = BrowserCatalog.ItemsFor(browserDefinition.Family);
         PickerItem Row(BrowserItemDefinition item) => new(item.Id, item.Name, effective.Contains(item.Id), item.Description);
@@ -204,6 +202,11 @@ public sealed partial class AutomaticCleanupPage : Page
             selectAllLabel: "Select All (caches and temporary files)");
         if (chosen is null) return;
 
+        if (monitor is null)
+        {
+            monitor = new BrowserMonitorSetting { Browser = browser, Enabled = false };
+            _settings.BrowserMonitors.Add(monitor);
+        }
         monitor.Items = chosen["safe"].Union(chosen["saved"], StringComparer.OrdinalIgnoreCase).ToHashSet(StringComparer.OrdinalIgnoreCase);
         UpdateExitItemsButton((Button)sender, browser);
         await SaveAndApplyAsync();

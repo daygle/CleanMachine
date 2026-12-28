@@ -14,6 +14,10 @@ public sealed partial class BackupsPage : Page
     }
 
     private int _loadGeneration;
+    // Folders the listed backups actually live in (the main folder plus any
+    // fallback the exports landed in).
+    private IReadOnlyList<string> _backupFolders = [];
+
     private async Task LoadBackupsAsync()
     {
         var generation = ++_loadGeneration;
@@ -21,6 +25,11 @@ public sealed partial class BackupsPage : Page
             .Select(backup => (Backup: backup, Size: GetSize(backup.FilePath))).ToArray());
         if (generation != _loadGeneration) return;
         var backups = sized.Select(entry => entry.Backup).ToArray();
+        _backupFolders = backups
+            .Select(b => Path.GetDirectoryName(b.FilePath))
+            .OfType<string>()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
         BackupsPanel.Children.Clear();
 
         var count = backups.Length;
@@ -38,7 +47,9 @@ public sealed partial class BackupsPage : Page
         EmptyState.Visibility = Visibility.Collapsed;
         foreach (var entry in sized)
             BackupsPanel.Children.Add(BuildBackupCard(entry.Backup, entry.Size));
-        FooterText.Text = $"Stored in {RegistryCareService.BackupsDirectory}.";
+        // Backups can fall back to another folder when the main one is not writable;
+        // name where the listed files really are instead of only the main folder.
+        FooterText.Text = $"Stored in {(_backupFolders.Count > 0 ? string.Join("; ", _backupFolders) : RegistryCareService.BackupsDirectory)}.";
     }
 
     private static long GetSize(string path)
@@ -200,7 +211,7 @@ public sealed partial class BackupsPage : Page
 
     private void OpenFolder_Click(object sender, RoutedEventArgs e)
     {
-        var directory = RegistryCareService.BackupsDirectory;
+        var directory = _backupFolders.FirstOrDefault(Directory.Exists) ?? RegistryCareService.BackupsDirectory;
         if (!Directory.Exists(directory))
         {
             FooterText.Text = "The backups folder doesn't exist yet. Run a registry clean to create it.";

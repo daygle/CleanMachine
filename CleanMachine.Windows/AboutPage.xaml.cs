@@ -41,7 +41,7 @@ public sealed partial class AboutPage : Page
         // the folder were never named.
         DataFolderStatus.Text =
             "Your settings, statistics, activity history and registry backups live in the folder below. ";
-        if (IsInsideThePackageFolder(root))
+        if (AppDataPaths.IsDeletedWithPackage(root, ScheduleService.IsMsix))
         {
             DataFolderStatus.Text +=
                 "This one is inside the app package, so uninstalling CleanMachine from Windows deletes it:";
@@ -52,15 +52,6 @@ public sealed partial class AboutPage : Page
             DataFolderStatus.Text +=
                 "It sits outside the app package, so uninstalling CleanMachine leaves it in place:";
         }
-    }
-
-    private static bool IsInsideThePackageFolder(string root)
-    {
-        var normalized = root.TrimEnd('\\');
-        foreach (var legacy in new[] { AppDataPaths.PackageLocalRoot, AppDataPaths.RealRoot })
-            if (normalized.Equals(legacy.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
-                return true;
-        return false;
     }
 
     /// <summary>The version shown in Settings > About, i.e. the one the user can

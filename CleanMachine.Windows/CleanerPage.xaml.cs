@@ -19,6 +19,9 @@ public sealed partial class CleanerPage : Page
     // chosen them - otherwise switching Auto-Select All off would not take
     // effect until each item was unticked by hand.
     private bool _applyingDefaults;
+    // Suppresses the per-box save while Select All applies one change to many boxes;
+    // the handler then saves once.
+    private bool _bulkSelectionChange;
 
     public CleanerPage()
     {
@@ -46,12 +49,19 @@ public sealed partial class CleanerPage : Page
     }
 
     /// <summary>Ticks or clears every item box currently shown (all browsers, all
-    /// items). Each box's own handler persists its state.</summary>
-    private void SelectAll_Changed(object sender, RoutedEventArgs e)
+    /// items), then saves the resulting selection once.</summary>
+    private async void SelectAll_Changed(object sender, RoutedEventArgs e)
     {
         var value = SelectAllCheck.IsChecked == true;
-        foreach (var entry in _itemBoxes)
-            entry.Box.IsChecked = value;
+        _bulkSelectionChange = true;
+        try
+        {
+            foreach (var entry in _itemBoxes)
+                entry.Box.IsChecked = value;
+        }
+        finally { _bulkSelectionChange = false; }
+        try { await _settings.SaveAsync(); }
+        catch { /* remembering the selection is best-effort */ }
     }
 
     /// <summary>Sticky "select everything" mode. Items the user has never touched
@@ -101,6 +111,7 @@ public sealed partial class CleanerPage : Page
         try
         {
             _settings.BrowserCleanupSelection[key] = value;
+            if (_bulkSelectionChange) return;
             await _settings.SaveAsync();
         }
         catch { /* remembering the selection is best-effort */ }
@@ -680,7 +691,7 @@ public sealed partial class CleanerPage : Page
         }
         finally
         {
-            CleanButton.IsEnabled = true;
+            CleanButton.IsEnabled = _itemBoxes.Count > 0;
             ScanButton.IsEnabled = true;
             Progress.Visibility = Visibility.Collapsed;
         }

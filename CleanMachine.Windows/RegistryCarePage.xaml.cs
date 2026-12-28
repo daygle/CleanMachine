@@ -16,6 +16,9 @@ public sealed partial class RegistryCarePage : Page
     // chosen them - otherwise switching Auto-Select All off would not take
     // effect until each finding was unticked by hand.
     private bool _applyingDefaults;
+    // Suppresses the per-box save while Select All applies one change to many boxes;
+    // the handler then saves once.
+    private bool _bulkSelectionChange;
     // Source of truth for selection: each finding's left-hand checkbox. The right
     // detail card mirrors these, so the left list stays authoritative.
     private readonly List<(RegistryFinding Finding, CheckBox Box)> _findingBoxes = [];
@@ -23,6 +26,10 @@ public sealed partial class RegistryCarePage : Page
     private IReadOnlyList<RegistryBackup> _lastBackups = [];
     private IReadOnlyList<RegistryFinding> _findings = [];
     private string? _detailCategory;
+    // Keeps the right-hand category card (mirror checkboxes and chip counts) in step
+    // with the left list; cleared whenever the detail card is not a category view.
+    private readonly List<Action> _detailBoxSync = [];
+    private Action? _refreshCategoryDetail;
 
     public RegistryCarePage()
     {
@@ -64,9 +71,27 @@ public sealed partial class RegistryCarePage : Page
         try
         {
             _settings.RegistryCareSelection[key] = value;
+            if (_bulkSelectionChange) return;
             await _settings.SaveAsync();
         }
         catch { /* remembering the selection is best-effort */ }
+    }
+
+    /// <summary>Updates the detail card from the left list after a tick changes.
+    /// Skipped inside a bulk change, which refreshes the card once at the end: each
+    /// refresh walks every finding, so one per box would stall the UI thread.</summary>
+    private void SyncDetailBoxes()
+    {
+        if (_bulkSelectionChange || _applyingDefaults) return;
+        foreach (var sync in _detailBoxSync) sync();
+        _refreshCategoryDetail?.Invoke();
+    }
+
+    /// <summary>Detaches live detail-card callbacks before that card's controls are replaced.</summary>
+    private void ClearDetailSync()
+    {
+        _detailBoxSync.Clear();
+        _refreshCategoryDetail = null;
     }
 
     /// <summary>Keeps the Backups link's label showing how many restore-point
@@ -86,9 +111,11 @@ public sealed partial class RegistryCarePage : Page
         ScanButton.IsEnabled = false;
         CleanButton.IsEnabled = false;
         RestoreButton.Visibility = Visibility.Collapsed;
+        _lastBackups = [];
         DetailBackButton.Visibility = Visibility.Collapsed;
         DetailGroupBadge.Visibility = Visibility.Collapsed;
         DetailPanel.Children.Clear();
+        ClearDetailSync();
         DetailHeadline.Text = "Analyzing...";
         DetailSubHeadline.Text = "Scanning the registry read-only.";
         StatusText.Text = "Scanning the registry read-only.";
@@ -104,6 +131,14 @@ public sealed partial class RegistryCarePage : Page
         }
         catch (Exception ex)
         {
+            // The previous findings belong to the previous scan; leaving them listed
+            // with Clean enabled after a failed scan would offer stale work.
+            _findings = [];
+            FindingsPanel.Children.Clear();
+            _findingBoxes.Clear();
+            _shownByCategory.Clear();
+            _detailCategory = null;
+            ClearDetailSync();
             DetailHeadline.Text = "Scan failed";
             DetailSubHeadline.Text = "No cleanup was performed.";
             StatusText.Text = ex.Message;
@@ -125,6 +160,7 @@ public sealed partial class RegistryCarePage : Page
         _findingBoxes.Clear();
         _shownByCategory.Clear();
         _detailCategory = null;
+        ClearDetailSync();
         DetailBackButton.Visibility = Visibility.Collapsed;
 
         if (_findings.Count == 0)
@@ -187,11 +223,19 @@ public sealed partial class RegistryCarePage : Page
     /// "Select All Shown" look like it had not worked. Eligibility is re-checked by the
     /// service when cleaning, so an ineligible finding is reported as skipped
     /// rather than removed.</summary>
-    private void SelectAll_Changed(object sender, RoutedEventArgs e)
+    private async void SelectAll_Changed(object sender, RoutedEventArgs e)
     {
         var value = SelectAllCheck.IsChecked == true;
-        foreach (var (_, box) in _findingBoxes)
-            box.IsChecked = value;
+        _bulkSelectionChange = true;
+        try
+        {
+            foreach (var (_, box) in _findingBoxes)
+                box.IsChecked = value;
+        }
+        finally { _bulkSelectionChange = false; }
+        SyncDetailBoxes();
+        try { await _settings.SaveAsync(); }
+        catch { /* remembering the selection is best-effort */ }
     }
 
     /// <summary>Sticky "select everything" mode. Findings the user has never
@@ -212,6 +256,7 @@ public sealed partial class RegistryCarePage : Page
                 box.IsChecked = DefaultIsChecked(finding, RegistryCareService.IsCleanable(finding));
         }
         finally { _applyingDefaults = false; }
+        SyncDetailBoxes();
         try { await _settings.SaveAsync(); }
         catch { /* remembering the mode is best-effort */ }
     }
@@ -265,8 +310,8 @@ public sealed partial class RegistryCarePage : Page
                 Opacity = cleanable ? 1.0 : 0.5,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            box.Checked += (_, _) => RememberSelection(key, true);
-            box.Unchecked += (_, _) => RememberSelection(key, false);
+            box.Checked += (_, _) => { RememberSelection(key, true); SyncDetailBoxes(); };
+            box.Unchecked += (_, _) => { RememberSelection(key, false); SyncDetailBoxes(); };
             _findingBoxes.Add((finding, box));
 
             var text = new StackPanel { Spacing = 0 };
@@ -321,6 +366,7 @@ public sealed partial class RegistryCarePage : Page
     {
         if (!_shownByCategory.TryGetValue(category, out var findings)) return;
         _detailCategory = category;
+        ClearDetailSync();
         DetailBackButton.Visibility = Visibility.Collapsed;
         DetailGroupBadge.Visibility = Visibility.Visible;
         DetailGroupBadgeText.Text = "REGISTRY";
@@ -328,8 +374,14 @@ public sealed partial class RegistryCarePage : Page
         DetailSubHeadline.Text = "Click a finding to see its registry location.";
 
         var eligible = findings.Count(RegistryCareService.IsCleanable);
-        var selected = _findingBoxes.Count(x => findings.Contains(x.Finding) && x.Box.IsChecked == true);
-        SetChips("ELIGIBLE", eligible.ToString(), "SELECTED", selected.ToString(), "TOTAL", findings.Count.ToString());
+        // Match by reference: only the boxes for these exact findings count.
+        var shown = new HashSet<RegistryFinding>(findings, ReferenceEqualityComparer.Instance);
+        void UpdateChips()
+        {
+            var selected = _findingBoxes.Count(x => shown.Contains(x.Finding) && x.Box.IsChecked == true);
+            SetChips("ELIGIBLE", eligible.ToString(), "SELECTED", selected.ToString(), "TOTAL", findings.Count.ToString());
+        }
+        UpdateChips();
 
         DetailPanel.Children.Clear();
         foreach (var finding in findings)
@@ -350,6 +402,14 @@ public sealed partial class RegistryCarePage : Page
             };
             mirror.Checked += (_, _) => { if (sourceBox is not null) sourceBox.IsChecked = true; };
             mirror.Unchecked += (_, _) => { if (sourceBox is not null) sourceBox.IsChecked = false; };
+            // Keep the mirror in step when the left box changes (Select All, Auto-Select).
+            void SyncMirror()
+            {
+                if (sourceBox is null) return;
+                var wanted = sourceBox.IsChecked == true;
+                if (mirror.IsChecked != wanted) mirror.IsChecked = wanted;
+            }
+            _detailBoxSync.Add(SyncMirror);
             Grid.SetColumn(mirror, 0);
             row.Children.Add(mirror);
 
@@ -395,12 +455,15 @@ public sealed partial class RegistryCarePage : Page
                 Child = row
             });
         }
+
+        _refreshCategoryDetail = UpdateChips;
     }
 
     /// <summary>Finding-level detail: the registry location and why it was flagged.</summary>
     private void ShowFindingDetail(string category, RegistryFinding finding)
     {
         _detailCategory = category;
+        ClearDetailSync();
         DetailBackButton.Visibility = Visibility.Visible;
         DetailGroupBadge.Visibility = Visibility.Visible;
         DetailGroupBadgeText.Text = "REGISTRY";
@@ -475,11 +538,16 @@ public sealed partial class RegistryCarePage : Page
 
         CleanButton.IsEnabled = false;
         ScanButton.IsEnabled = false;
+        // A new clean must not leave the previous run's Restore button on screen; it
+        // is shown again only when this run has a backup to restore.
+        RestoreButton.Visibility = Visibility.Collapsed;
+        _lastBackups = [];
         Progress.Visibility = Visibility.Visible;
         Progress.IsIndeterminate = true;
         DetailBackButton.Visibility = Visibility.Collapsed;
         DetailGroupBadge.Visibility = Visibility.Collapsed;
         DetailPanel.Children.Clear();
+        ClearDetailSync();
         DetailHeadline.Text = "Cleaning...";
         DetailSubHeadline.Text = "Step 1 of 2: Creating a verified registry backup.";
         StatusText.Text = "Cleaning in progress: creating a verified backup before making changes...";
@@ -508,8 +576,10 @@ public sealed partial class RegistryCarePage : Page
             });
             var clean = await _service.CleanAsync(result, progress: progress);
             await RecordManualCleanupAsync(clean);
-            var backupNote = $"{result.Backups.Count} backup file(s) saved under " +
-                             RegistryCareService.BackupsDirectory;
+            // Name the folder the backup actually landed in: when the main folder is
+            // not writable the export falls back to another directory.
+            var backupFolder = Path.GetDirectoryName(result.Backups[0].FilePath) ?? RegistryCareService.BackupsDirectory;
+            var backupNote = $"{result.Backups.Count} backup file(s) saved under {backupFolder}";
             UpdateBackupsLink();
             RestoreButton.Visibility = Visibility.Visible;
 
@@ -527,6 +597,7 @@ public sealed partial class RegistryCarePage : Page
             DetailBackButton.Visibility = Visibility.Collapsed;
             DetailGroupBadge.Visibility = Visibility.Collapsed;
             DetailPanel.Children.Clear();
+            ClearDetailSync();
             foreach (var finding in clean.Cleaned ?? [])
                 DetailPanel.Children.Add(BuildResultRow(finding));
 
@@ -553,6 +624,8 @@ public sealed partial class RegistryCarePage : Page
             DetailHeadline.Text = "Cleaning failed";
             DetailSubHeadline.Text = "No further cleanup is running.";
             StatusText.Text = ex.Message;
+            // If this run made a restore point before failing, keep it reachable.
+            if (_lastBackups.Count > 0) RestoreButton.Visibility = Visibility.Visible;
         }
         finally
         {
@@ -606,12 +679,14 @@ public sealed partial class RegistryCarePage : Page
 
     private async void Restore_Click(object sender, RoutedEventArgs e)
     {
-        if (_lastBackups.Count == 0) { StatusText.Text = "No backup available to restore."; return; }
+        // Captured: a scan started while the restore runs clears _lastBackups.
+        var backups = _lastBackups;
+        if (backups.Count == 0) { StatusText.Text = "No backup available to restore."; return; }
 
         var confirm = new ContentDialog
         {
             Title = "Restore registry backups?",
-            Content = $"This will re-import {_lastBackups.Count} backup file(s) from {_lastBackups[0].CreatedAt.ToLocalTime():g}. Continue?",
+            Content = $"This will re-import {backups.Count} backup file(s) from {backups[0].CreatedAt.ToLocalTime():g}. Continue?",
             PrimaryButtonText = "Restore",
             CloseButtonText = "Cancel",
             XamlRoot = XamlRoot
@@ -622,14 +697,14 @@ public sealed partial class RegistryCarePage : Page
         {
             var restored = 0;
             var failures = new List<string>();
-            foreach (var backup in _lastBackups)
+            foreach (var backup in backups)
             {
                 try { await RegistryCareService.RestoreBackupAsync(backup); restored++; }
                 catch (Exception ex) { failures.Add($"{Path.GetFileName(backup.FilePath)}: {ex.Message}"); }
             }
             StatusText.Text = failures.Count == 0
                 ? $"All {restored} registry backup(s) restored successfully."
-                : $"Restored {restored} of {_lastBackups.Count}. Failures: {string.Join("; ", failures)}";
+                : $"Restored {restored} of {backups.Count}. Failures: {string.Join("; ", failures)}";
         }
         catch (Exception ex) { StatusText.Text = $"Restore failed: {ex.Message}"; }
     }
